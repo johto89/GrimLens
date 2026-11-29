@@ -338,7 +338,7 @@ public sealed class HarnessBrain
             {
                 _tree.MarkFailed(fileTask.Id);
                 _ledger.RecordTaskFailed(fileTask.Id, "timeout");
-                Progress?.Report($"  [{fileIndex}/{files.Count}] {relPath}: timeout after {_options.TimeoutPerFile.TotalSeconds:F0}s");
+                Progress?.Report($"  [file {fileIndex}/{files.Count}] {relPath}: timeout after {_options.TimeoutPerFile.TotalSeconds:F0}s");
             }
             catch (Exception ex)
             {
@@ -351,6 +351,7 @@ public sealed class HarnessBrain
         _ledger.RecordTaskComplete(llmNode.Id, $"{llmFindings.Count} LLM findings");
 
         // ── Phase 5: Deduplication ──────────────────────────────────────
+        Progress?.Report("  Deduplicating findings...");
         var dedupNode = _tree.AddChild(root.Id, "Deduplicate findings", TaskPriority.Normal, "dedup");
         _ledger.RecordTaskStart(dedupNode.Id);
 
@@ -362,8 +363,10 @@ public sealed class HarnessBrain
 
         _tree.MarkCompleted(dedupNode.Id);
         _ledger.RecordTaskComplete(dedupNode.Id, $"{allFindings.Count} → {deduplicated.Count} after dedup");
+        Progress?.Report($"  Findings after dedup: {deduplicated.Count}");
 
         // ── Phase 6: Summary ────────────────────────────────────────────
+        Progress?.Report("  Generating final summary (LLM)...");
         var summaryNode = _tree.AddChild(root.Id, "Generate summary", TaskPriority.Normal, "summary");
         _ledger.RecordTaskStart(summaryNode.Id);
 
