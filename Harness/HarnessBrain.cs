@@ -348,10 +348,10 @@ public sealed class HarnessBrain
 
             foreach (var call in response.ToolCalls)
             {
-                var toolResult = ToolExecutor.Execute(call.Name, call.Arguments, rootPath, collector);
+                var toolResult = ToolExecutor.Execute(call.Function.Name, call.Function.Arguments, rootPath, collector);
                 messages.Add(new ChatMessage { Role = "tool", ToolCallId = call.Id, Content = toolResult });
 
-                if (call.Name == "task_done") goto DoneReview;
+                if (call.Function.Name == "task_done") goto DoneReview;
             }
         }
         DoneReview:
@@ -363,11 +363,11 @@ public sealed class HarnessBrain
             {
                 Id = Guid.NewGuid().ToString("N")[..12],
                 FilePath = relPath,
-                LineNumber = comment.LineNumber,
-                EndLineNumber = comment.EndLineNumber,
-                Severity = comment.Severity,
-                Category = comment.Category ?? "general",
-                Message = comment.Body,
+                LineNumber = comment.StartLine,
+                EndLineNumber = comment.EndLine,
+                Severity = comment.Severity.ToString(),
+                Category = comment.Category.ToString(),
+                Message = comment.Content,
                 DetectionMethod = "llm_review",
                 Confidence = 0.75f,
                 SourceTool = "grimlens-llm"

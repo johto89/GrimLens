@@ -351,7 +351,7 @@ public sealed class UnifiedScanner
     {
         try
         {
-            var files = FileHelper.GetSourceCodeFiles(_targetDirectory, 500);
+            var files = FileHelper.GetSourceCodeFiles(_targetDirectory, false, 500, out _);
             var langCounts = files
                 .Select(f => LanguageHelper.DetectLanguage(f))
                 .Where(l => !string.IsNullOrEmpty(l))
