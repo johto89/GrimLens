@@ -55,7 +55,8 @@ public static class CliMode
     {
         if (store.AvailableProviders.Count == 0)
         {
-            Console.WriteLine("  No API keys configured. Let's set them up.");
+            Console.WriteLine("  No models available. Let's configure API keys.");
+            Console.WriteLine("  (Local providers like Ollama/LM Studio are auto-detected when running)");
             Console.WriteLine();
             await SetupApiKeysAsync(store, ct);
         }
@@ -64,7 +65,7 @@ public static class CliMode
         if (available.Count == 0)
         {
             Console.ForegroundColor = ConsoleColor.Yellow;
-            Console.WriteLine("  No models available. Please configure API keys first.");
+            Console.WriteLine("  No models available. Configure API keys or start a local server (Ollama/LM Studio).");
             Console.ResetColor();
             return null;
         }
@@ -77,7 +78,14 @@ public static class CliMode
             var p = available[i];
             var marker = p.Name == store.LastSelectedProvider ? " (last used)" : "";
             Console.Write($"    [{i + 1}] ");
-            Console.ForegroundColor = p.Type == ProviderType.Anthropic ? ConsoleColor.Magenta : ConsoleColor.Green;
+            Console.ForegroundColor = p.Type switch
+            {
+                ProviderType.Anthropic => ConsoleColor.Magenta,
+                ProviderType.Ollama or ProviderType.LmStudio or ProviderType.LlamaSharp => ConsoleColor.Cyan,
+                ProviderType.OpenCode => ConsoleColor.Yellow,
+                ProviderType.Codex or ProviderType.Copilot => ConsoleColor.Blue,
+                _ => ConsoleColor.Green
+            };
             Console.Write(p.Name);
             Console.ResetColor();
             Console.Write($"  ({p.ModelId})");
@@ -118,20 +126,13 @@ public static class CliMode
 
     private static async Task SetupApiKeysAsync(ModelProviderStore store, CancellationToken ct)
     {
-        var groups = store.AllProviders
-            .Select(p => p.Group)
-            .Where(g => !string.IsNullOrEmpty(g))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        // Only prompt for groups that actually need API keys
+        var groups = store.GetApiKeyGroups();
 
         foreach (var group in groups)
         {
             var groupProviders = store.AllProviders.Where(p =>
                 p.Group.Equals(group, StringComparison.OrdinalIgnoreCase)).ToList();
-            var sampleProvider = groupProviders.First();
-
-            if (sampleProvider.BaseUrl.Contains("localhost", StringComparison.OrdinalIgnoreCase))
-                continue;
 
             Console.ForegroundColor = ConsoleColor.Yellow;
             Console.Write($"  {group}");
@@ -217,6 +218,10 @@ public static class CliMode
                     await SetupApiKeysAsync(store, ct);
                     break;
 
+                case "models":
+                    await HandleModelsCommand(store, chatClient, ct);
+                    break;
+
                 case "help":
                     PrintHelp();
                     break;
@@ -244,6 +249,7 @@ public static class CliMode
         Console.ForegroundColor = ConsoleColor.White;
         Console.WriteLine("    scan <path> [flags]  - Scan directory/file for vulnerabilities");
         Console.WriteLine("    model               - Switch model");
+        Console.WriteLine("    models              - List all providers with status");
         Console.WriteLine("    apikey              - Update API keys");
         Console.WriteLine("    help                - Show this help");
         Console.WriteLine("    exit                - Exit");
@@ -1109,5 +1115,117 @@ public static class CliMode
 
         Console.WriteLine($"  Summary: {critical} critical, {high} high, {medium} medium, {low} low");
         Console.WriteLine();
+    }
+
+    // ── /models command ────────────────────────────────────────────────────
+
+    private static async Task HandleModelsCommand(ModelProviderStore store, UnifiedChatClient chatClient, CancellationToken ct)
+    {
+        // Scan for local GGUF models first
+        var localModels = store.ScanLocalModels();
+        if (localModels.Count > 0)
+        {
+            Console.ForegroundColor = ConsoleColor.Green;
+            Console.WriteLine($"  Found {localModels.Count} local GGUF model(s)");
+            Console.ResetColor();
+        }
+
+        Console.WriteLine();
+        Console.ForegroundColor = ConsoleColor.White;
+        Console.WriteLine("  ╔═══════════════════════════════════════════════╗");
+        Console.WriteLine("  ║           GrimLens Model Providers            ║");
+        Console.WriteLine("  ╚═══════════════════════════════════════════════╝");
+        Console.ResetColor();
+        Console.WriteLine();
+
+        // Group by provider type
+        var groups = store.AllProviders
+            .GroupBy(p => p.Type)
+            .OrderBy(g => g.Key);
+
+        foreach (var group in groups)
+        {
+            var typeName = group.Key switch
+            {
+                ProviderType.OpenAi => "OpenAI-compatible",
+                ProviderType.Anthropic => "Anthropic Claude",
+                ProviderType.Ollama => "Ollama (local)",
+                ProviderType.LmStudio => "LM Studio (local)",
+                ProviderType.LlamaSharp => "Local GGUF (LLamaSharp)",
+                ProviderType.OpenCode => "OpenCode",
+                ProviderType.Codex => "Codex (OAuth)",
+                ProviderType.Copilot => "GitHub Copilot (OAuth)",
+                _ => group.Key.ToString()
+            };
+
+            Console.ForegroundColor = ConsoleColor.White;
+            Console.WriteLine($"  ── {typeName} ──");
+            Console.ResetColor();
+
+            foreach (var provider in group)
+            {
+                var available = store.AvailableProviders.Any(a =>
+                    a.Name.Equals(provider.Name, StringComparison.OrdinalIgnoreCase));
+
+                // Status marker
+                Console.Write("    ");
+                if (available)
+                {
+                    Console.ForegroundColor = ConsoleColor.Green;
+                    Console.Write("● ");
+                }
+                else if (provider.Enabled)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.Write("○ ");
+                }
+                else
+                {
+                    Console.ForegroundColor = ConsoleColor.DarkGray;
+                    Console.Write("○ ");
+                }
+
+                // Name
+                Console.Write($"{provider.Name,-30}");
+                Console.ResetColor();
+
+                // Model ID
+                Console.ForegroundColor = ConsoleColor.DarkGray;
+                Console.Write($" {provider.ModelId}");
+                Console.ResetColor();
+
+                // Status labels
+                if (!provider.Enabled)
+                {
+                    Console.ForegroundColor = ConsoleColor.DarkGray;
+                    Console.Write(" [disabled]");
+                    Console.ResetColor();
+                }
+                else if (provider.IsOAuth && string.IsNullOrEmpty(provider.ApiKey))
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.Write(" [needs login]");
+                    Console.ResetColor();
+                }
+                else if (provider.RequiresApiKey && string.IsNullOrEmpty(provider.ApiKey))
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.Write(" [needs key]");
+                    Console.ResetColor();
+                }
+
+                Console.WriteLine();
+            }
+            Console.WriteLine();
+        }
+
+        // Show legend
+        Console.ForegroundColor = ConsoleColor.DarkGray;
+        Console.WriteLine("  Legend: ● available  ○ configured but inactive");
+        Console.WriteLine("  Commands: 'model' to switch, 'apikey' to set keys");
+        Console.ResetColor();
+        Console.WriteLine();
+
+        await Task.CompletedTask;
     }
 }

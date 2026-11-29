@@ -19,6 +19,15 @@ internal static class Program
 
         var store = new ModelProviderStore();
 
+        // Apply stored OAuth tokens to Codex/Copilot providers
+        {
+            using var oauthService = new OAuthService();
+            foreach (var provider in store.AllProviders.Where(p => p.IsOAuth))
+            {
+                oauthService.ApplyToken(provider);
+            }
+        }
+
         // ── Primary mode: CLI scan ──────────────────────────────────
         // grimlens scan <path> [--skill security-review|code-quality|threat-model] [options]
         if (args.Length >= 2 && string.Equals(args[0], "scan", StringComparison.OrdinalIgnoreCase))
@@ -34,7 +43,78 @@ internal static class Program
             return await RunServer(store, args, cts.Token);
         }
 
+        // ── Auth commands ───────────────────────────────────────────
+        // grimlens --login copilot|codex
+        // grimlens --logout copilot|codex
+        // grimlens --auth-status
+        if (args.Length >= 1)
+        {
+            using var oauthService = new OAuthService();
+            switch (args[0].ToLowerInvariant())
+            {
+                case "--login" when args.Length >= 2:
+                    var loginType = args[1].ToLowerInvariant();
+                    if (loginType == "copilot")
+                    {
+                        var success = await oauthService.LoginCopilotAsync(cts.Token);
+                        if (success)
+                        {
+                            oauthService.ApplyToken(
+                                store.GetProvider("copilot") ?? new ModelProviderConfig { Type = ProviderType.Copilot });
+                        }
+                        return success ? 0 : 1;
+                    }
+                    if (loginType == "codex")
+                    {
+                        Console.WriteLine("Codex login requires browser-based OAuth callback flow.");
+                        Console.WriteLine("Use 'grimlens serve --auth-callback' to start the callback server.");
+                        return 1;
+                    }
+                    Console.Error.WriteLine($"Unknown auth provider: {args[1]}. Use 'copilot' or 'codex'.");
+                    return 1;
+
+                case "--logout" when args.Length >= 2:
+                    var logoutType = args[1].ToLowerInvariant() switch
+                    {
+                        "copilot" => ProviderType.Copilot,
+                        "codex" => ProviderType.Codex,
+                        _ => (ProviderType?)null
+                    };
+                    if (logoutType == null)
+                    {
+                        Console.Error.WriteLine($"Unknown auth provider: {args[1]}. Use 'copilot' or 'codex'.");
+                        return 1;
+                    }
+                    var removed = oauthService.Logout(logoutType.Value);
+                    Console.WriteLine(removed
+                        ? $"  ✓ Logged out from {args[1]}"
+                        : $"  No active session for {args[1]}");
+                    return 0;
+
+                case "--auth-status":
+                    var status = oauthService.GetAuthStatus();
+                    Console.WriteLine("  OAuth Status:");
+                    foreach (var (name, auth) in status)
+                    {
+                        Console.Write($"    {name,-12} ");
+                        Console.ForegroundColor = auth ? ConsoleColor.Green : ConsoleColor.DarkGray;
+                        Console.WriteLine(auth ? "● authenticated" : "○ not authenticated");
+                        Console.ResetColor();
+                    }
+                    return 0;
+            }
+        }
+
         // ── Interactive CLI mode (default) ──────────────────────────
+        // Apply OAuth tokens to providers before entering interactive mode
+        {
+            using var oauthService = new OAuthService();
+            foreach (var provider in store.AllProviders.Where(p => p.IsOAuth))
+            {
+                oauthService.ApplyToken(provider);
+            }
+        }
+
         await CliMode.RunAsync(store, cts.Token);
         return 0;
     }
@@ -102,13 +182,15 @@ internal static class Program
 
         if (store.AvailableProviders.Count == 0)
         {
-            Console.Error.WriteLine("No API keys configured. Run 'grimlens' in interactive mode to set up.");
+            Console.Error.WriteLine("No models available. Run 'grimlens' in interactive mode to set up API keys,");
+            Console.Error.WriteLine("or start a local server (Ollama/LM Studio/OpenCode).");
             return 1;
         }
 
-        // Pick last selected or first available
+        // Pick last selected, then default order, then first available
         var provider = store.AvailableProviders
             .FirstOrDefault(p => p.Name == store.LastSelectedProvider)
+            ?? store.GetDefaultProvider()
             ?? store.AvailableProviders.First();
 
         Console.WriteLine($"Using model: {provider.Name} ({provider.ModelId})");
@@ -244,6 +326,7 @@ internal static class Program
         {
             var provider = store.AvailableProviders
                 .FirstOrDefault(p => p.Name == store.LastSelectedProvider)
+                ?? store.GetDefaultProvider()
                 ?? store.AvailableProviders.First();
             brain = new Scanner.Agent.ChatClientBrain(new UnifiedChatClient(), provider);
             Console.Error.WriteLine($"Brain: {provider.Name} ({provider.ModelId})");

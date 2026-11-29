@@ -4,18 +4,31 @@ namespace OpenCodeReview.Models;
 
 /// <summary>
 /// Supported LLM provider types.
+/// Ported from RedTeamAgents: openai, ollama, lmstudio, llamasharp, anthropic, opencode, codex, copilot.
 /// </summary>
 public enum ProviderType
 {
-    /// <summary>OpenAI-compatible API (OpenAI, Ollama, LM Studio, etc.).</summary>
+    /// <summary>OpenAI-compatible API (OpenAI, OpenRouter, Groq, Together, Deep Hat/Kindo).</summary>
     OpenAi,
-    /// <summary>Anthropic Messages API.</summary>
-    Anthropic
+    /// <summary>Local Ollama — BaseUrl without /v1 (app appends /v1/chat/completions).</summary>
+    Ollama,
+    /// <summary>Local LM Studio — OpenAI-compatible, supports ModelId "auto" for auto-discovery.</summary>
+    LmStudio,
+    /// <summary>Bundled llama.cpp runtime + local .gguf (no server, no install).</summary>
+    LlamaSharp,
+    /// <summary>Anthropic Claude Messages API.</summary>
+    Anthropic,
+    /// <summary>Local OpenCode server (free models).</summary>
+    OpenCode,
+    /// <summary>OpenAI Codex / ChatGPT Plus-Pro subscription (OAuth, no API key).</summary>
+    Codex,
+    /// <summary>GitHub Copilot subscription (device flow, no API key).</summary>
+    Copilot
 }
 
 /// <summary>
 /// Configuration for a single LLM provider endpoint.
-/// Simplified from RedTeamAgents' ModelProviderConfig.
+/// Full port from RedTeamAgents' ModelProviderConfig.
 /// </summary>
 public sealed class ModelProviderConfig
 {
@@ -40,6 +53,13 @@ public sealed class ModelProviderConfig
     [JsonPropertyName("modelId")]
     public string ModelId { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Path to local .gguf model file. Only used when Type = LlamaSharp.
+    /// </summary>
+    [JsonPropertyName("modelPath")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ModelPath { get; set; }
+
     /// <summary>Whether this provider is currently enabled and selectable.</summary>
     [JsonPropertyName("enabled")]
     public bool Enabled { get; set; } = true;
@@ -55,12 +75,45 @@ public sealed class ModelProviderConfig
     /// <summary>Group identifier for API key sharing (e.g. "openai", "anthropic").</summary>
     [JsonPropertyName("group")]
     public string Group { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Whether this provider requires an API key. OAuth providers (Codex, Copilot)
+    /// and local providers (Ollama, LmStudio, LlamaSharp, OpenCode) do not.
+    /// </summary>
+    [JsonIgnore]
+    public bool RequiresApiKey => Type is ProviderType.OpenAi or ProviderType.Anthropic;
+
+    /// <summary>
+    /// Whether this provider uses OAuth instead of an API key.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsOAuth => Type is ProviderType.Codex or ProviderType.Copilot;
+
+    /// <summary>
+    /// Whether this provider runs locally (no cloud API key needed).
+    /// </summary>
+    [JsonIgnore]
+    public bool IsLocal => Type is ProviderType.Ollama or ProviderType.LmStudio
+        or ProviderType.LlamaSharp or ProviderType.OpenCode;
+
+    /// <summary>
+    /// HTTP timeout for this provider type. Local models get 5 minutes; cloud gets 2 minutes.
+    /// LlamaSharp gets 10 minutes (CPU inference is very slow).
+    /// </summary>
+    [JsonIgnore]
+    public TimeSpan Timeout => Type switch
+    {
+        ProviderType.LlamaSharp => TimeSpan.FromMinutes(10),
+        ProviderType.LmStudio => TimeSpan.FromMinutes(5),
+        ProviderType.Ollama => TimeSpan.FromMinutes(2),
+        ProviderType.OpenCode => TimeSpan.FromMinutes(5),
+        _ => TimeSpan.FromMinutes(2)
+    };
 }
 
 /// <summary>
 /// Persisted settings file format for model provider configuration.
-/// Stored at ~/.opencodereview/model-settings.json.
-/// Adapted from RedTeamAgents' ModelSettingsFile pattern.
+/// Stored at ~/.grimlens/model-settings.json.
 /// </summary>
 public sealed class ModelSettingsFile
 {

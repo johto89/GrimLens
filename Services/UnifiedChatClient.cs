@@ -8,7 +8,16 @@ namespace OpenCodeReview.Services;
 
 /// <summary>
 /// Unified LLM client routing requests to OpenAI-compatible or Anthropic APIs
-/// based on provider type. Ported from RedTeamAgents ChatClient.cs (simplified).
+/// based on provider type. Ported from RedTeamAgents ChatClient.cs.
+///
+/// Provider type routing:
+///   OpenAi, Codex        → OpenAI /chat/completions (BaseUrl already has /v1)
+///   Ollama               → OpenAI-compat (BaseUrl has NO /v1 — app appends /v1/chat/completions)
+///   LmStudio             → OpenAI-compat (supports ModelId "auto" → GET /v1/models)
+///   OpenCode             → OpenAI-compat (through local opencode server)
+///   Copilot              → OpenAI-compat (GitHub Copilot endpoint)
+///   Anthropic            → Anthropic Messages API
+///   LlamaSharp           → In-process (handled by LlamaSharpClient, not here)
 /// </summary>
 public sealed class UnifiedChatClient : IChatClient, IDisposable
 {
@@ -18,6 +27,9 @@ public sealed class UnifiedChatClient : IChatClient, IDisposable
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
     };
+
+    // Cache resolved "auto" model IDs per BaseUrl
+    private readonly Dictionary<string, string> _resolvedModelIds = new();
 
     public UnifiedChatClient(HttpClient? httpClient = null)
     {
@@ -33,8 +45,10 @@ public sealed class UnifiedChatClient : IChatClient, IDisposable
         return provider.Type switch
         {
             ProviderType.Anthropic => await AnthropicCompleteAsync(messages, provider, tools, cancellationToken),
-            ProviderType.OpenAi => await OpenAiCompleteAsync(messages, provider, tools, cancellationToken),
-            _ => throw new NotSupportedException($"Unsupported provider type: {provider.Type}")
+            ProviderType.LlamaSharp => throw new NotSupportedException(
+                "LlamaSharp provider requires LlamaSharpClient, not UnifiedChatClient."),
+            // All other types use OpenAI-compatible protocol
+            _ => await OpenAiCompleteAsync(messages, provider, tools, cancellationToken)
         };
     }
 
@@ -62,6 +76,63 @@ public sealed class UnifiedChatClient : IChatClient, IDisposable
         }
     }
 
+    /// <summary>
+    /// Discovers the currently loaded model from an LM Studio server.
+    /// Calls GET {baseUrl}/v1/models and returns the first model ID.
+    /// </summary>
+    public async Task<string?> DiscoverLmStudioModelAsync(string baseUrl, CancellationToken ct = default)
+    {
+        try
+        {
+            var url = $"{baseUrl.TrimEnd('/')}/v1/models";
+            using var response = await _httpClient.GetAsync(url, ct);
+            if (!response.IsSuccessStatusCode) return null;
+
+            var json = await response.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(json);
+            var data = doc.RootElement.GetProperty("data");
+            if (data.GetArrayLength() > 0)
+            {
+                return data[0].GetProperty("id").GetString();
+            }
+        }
+        catch
+        {
+            // Discovery failed — server not running or not responding
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Lists models available from an Ollama or OpenCode server.
+    /// Calls GET {baseUrl}/v1/models.
+    /// </summary>
+    public async Task<List<string>> ListRemoteModelsAsync(string baseUrl, CancellationToken ct = default)
+    {
+        var models = new List<string>();
+        try
+        {
+            var url = $"{baseUrl.TrimEnd('/')}/v1/models";
+            using var response = await _httpClient.GetAsync(url, ct);
+            if (!response.IsSuccessStatusCode) return models;
+
+            var json = await response.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(json);
+            var data = doc.RootElement.GetProperty("data");
+            foreach (var item in data.EnumerateArray())
+            {
+                var id = item.GetProperty("id").GetString();
+                if (!string.IsNullOrEmpty(id))
+                    models.Add(id);
+            }
+        }
+        catch
+        {
+            // Server not reachable
+        }
+        return models;
+    }
+
     // ─── OpenAI-compatible path ─────────────────────────────────────────────
 
     private async Task<ChatResponse> OpenAiCompleteAsync(
@@ -70,12 +141,12 @@ public sealed class UnifiedChatClient : IChatClient, IDisposable
         List<ToolDefinition>? tools,
         CancellationToken ct)
     {
-        var baseUrl = provider.BaseUrl.TrimEnd('/');
-        var url = $"{baseUrl}/chat/completions";
+        var url = BuildCompletionUrl(provider);
+        var modelId = await ResolveModelId(provider, ct);
 
         var body = new JsonObject
         {
-            ["model"] = provider.ModelId,
+            ["model"] = modelId,
             ["messages"] = SerializeOpenAiMessages(messages),
             ["temperature"] = provider.Temperature,
             ["max_tokens"] = provider.MaxTokens
@@ -88,21 +159,113 @@ public sealed class UnifiedChatClient : IChatClient, IDisposable
         }
 
         using var request = new HttpRequestMessage(HttpMethod.Post, url);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", provider.ApiKey);
+
+        // Auth header depends on provider type
+        SetAuthHeaders(request, provider);
+
         request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
 
-        using var response = await _httpClient.SendAsync(request, ct);
-        var responseBody = await response.Content.ReadAsStringAsync(ct);
+        // Use provider-specific timeout
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(provider.Timeout);
+
+        using var response = await _httpClient.SendAsync(request, timeoutCts.Token);
+        var responseBody = await response.Content.ReadAsStringAsync(timeoutCts.Token);
 
         if (!response.IsSuccessStatusCode)
         {
-            // Truncate error body to prevent leaking sensitive data in stack traces
             var safeBody = responseBody.Length > 500 ? responseBody[..500] + "..." : responseBody;
             throw new HttpRequestException(
-                $"OpenAI API error {(int)response.StatusCode}: {safeBody}");
+                $"{provider.Type} API error {(int)response.StatusCode}: {safeBody}");
         }
 
         return ParseOpenAiResponse(responseBody);
+    }
+
+    /// <summary>
+    /// Builds the chat/completions URL based on provider type.
+    /// Ollama: BaseUrl has NO /v1 suffix — we append /v1/chat/completions.
+    /// OpenAi/LmStudio/OpenCode/Codex/Copilot: BaseUrl already has /v1 — we append /chat/completions.
+    /// </summary>
+    private static string BuildCompletionUrl(ModelProviderConfig provider)
+    {
+        var baseUrl = provider.BaseUrl.TrimEnd('/');
+
+        return provider.Type switch
+        {
+            // Ollama: baseUrl = http://localhost:11434 (no /v1)
+            ProviderType.Ollama => $"{baseUrl}/v1/chat/completions",
+
+            // All others: baseUrl already ends with /v1
+            _ => $"{baseUrl}/chat/completions"
+        };
+    }
+
+    /// <summary>
+    /// Sets auth headers based on provider type.
+    /// </summary>
+    private static void SetAuthHeaders(HttpRequestMessage request, ModelProviderConfig provider)
+    {
+        switch (provider.Type)
+        {
+            case ProviderType.Ollama:
+            case ProviderType.LmStudio:
+                // Local providers — no auth needed
+                break;
+
+            case ProviderType.OpenCode:
+                // OpenCode may have an optional password
+                if (!string.IsNullOrEmpty(provider.ApiKey))
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", provider.ApiKey);
+                break;
+
+            case ProviderType.Copilot:
+                // GitHub Copilot uses Bearer token from OAuth
+                if (!string.IsNullOrEmpty(provider.ApiKey))
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", provider.ApiKey);
+                // Copilot-specific headers
+                request.Headers.Add("editor-version", "GrimLens/1.0");
+                request.Headers.Add("editor-plugin-version", "grimlens/1.0");
+                break;
+
+            case ProviderType.Codex:
+                // Codex uses Bearer token from OAuth
+                if (!string.IsNullOrEmpty(provider.ApiKey))
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", provider.ApiKey);
+                break;
+
+            default:
+                // OpenAI-compatible: standard Bearer auth
+                if (!string.IsNullOrEmpty(provider.ApiKey))
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", provider.ApiKey);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Resolves the model ID. For LM Studio with ModelId="auto",
+    /// discovers the currently loaded model.
+    /// </summary>
+    private async Task<string> ResolveModelId(ModelProviderConfig provider, CancellationToken ct)
+    {
+        if (provider.Type != ProviderType.LmStudio ||
+            !string.Equals(provider.ModelId, "auto", StringComparison.OrdinalIgnoreCase))
+        {
+            return provider.ModelId;
+        }
+
+        // LM Studio auto-discovery: cache the result per BaseUrl
+        if (_resolvedModelIds.TryGetValue(provider.BaseUrl, out var cached))
+            return cached;
+
+        var discovered = await DiscoverLmStudioModelAsync(provider.BaseUrl, ct);
+        if (string.IsNullOrEmpty(discovered))
+            throw new InvalidOperationException(
+                $"LM Studio auto-discovery failed: no model loaded at {provider.BaseUrl}. " +
+                "Load a model in LM Studio or set ModelId explicitly.");
+
+        _resolvedModelIds[provider.BaseUrl] = discovered;
+        return discovered;
     }
 
     private static JsonArray SerializeOpenAiMessages(List<ChatMessage> messages)
@@ -244,8 +407,11 @@ public sealed class UnifiedChatClient : IChatClient, IDisposable
         request.Headers.Add("anthropic-version", "2023-06-01");
         request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
 
-        using var response = await _httpClient.SendAsync(request, ct);
-        var responseBody = await response.Content.ReadAsStringAsync(ct);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(provider.Timeout);
+
+        using var response = await _httpClient.SendAsync(request, timeoutCts.Token);
+        var responseBody = await response.Content.ReadAsStringAsync(timeoutCts.Token);
 
         if (!response.IsSuccessStatusCode)
         {
