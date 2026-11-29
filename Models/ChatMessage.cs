@@ -15,6 +15,11 @@ public sealed class ChatMessage
     [JsonPropertyName("content")]
     public string Content { get; set; } = string.Empty;
 
+    /// <summary>Tool name for tool result messages (OpenAI format).</summary>
+    [JsonPropertyName("name")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Name { get; set; }
+
     /// <summary>Tool call ID, used when role is "tool" (OpenAI format).</summary>
     [JsonPropertyName("tool_call_id")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

@@ -95,6 +95,11 @@ public static class AllowedExtensions
     };
 
     /// <summary>
+    /// Returns a snapshot of all supported extensions.
+    /// </summary>
+    public static IReadOnlySet<string> GetAll() => SupportedExtensions;
+
+    /// <summary>
     /// Returns true if the given file extension is in the supported types list.
     /// </summary>
     public static bool IsAllowed(string extension)

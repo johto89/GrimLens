@@ -833,8 +833,8 @@ public static class CliMode
         WriteStatLine("Semgrep", $"{result.SemgrepFindings}", "Graph", result.GraphStats ?? "off");
         WriteStatLine("CodeQL", $"{result.CodeqlFindings}", "", "");
 
-        if (result.TokenUsage > 0)
-            WriteStatLine("Tokens", $"{result.TokenUsage:N0}", "", "");
+        if (result.TokenUsage is { TotalTokens: > 0 })
+            WriteStatLine("Tokens", $"{result.TokenUsage.TotalTokens:N0}", "", "");
 
         Console.ForegroundColor = ConsoleColor.DarkMagenta;
         Console.WriteLine("  ╚══════════════════════════════════════════════════════════╝");

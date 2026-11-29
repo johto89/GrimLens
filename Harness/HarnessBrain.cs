@@ -230,7 +230,7 @@ public sealed class HarnessBrain
                     EffectiveTools = new List<string> { "llm_review" },
                     CommonVulnTypes = findings.Select(f => f.Category).Distinct().ToList(),
                     AvgConfidence = findings.Count > 0 ? findings.Average(f => f.Confidence) : 0,
-                    AvgDuration = 0 // tracked separately
+                    AvgDuration = TimeSpan.Zero // tracked separately
                 });
             }
             catch (Exception ex)
@@ -332,7 +332,7 @@ public sealed class HarnessBrain
         };
 
         // Tool-use loop (same pattern as existing ScanAgent but with harness integration)
-        var toolDefs = ToolDefinitions.All;
+        var toolDefs = ToolDefinitions.GetScanTools();
         var collector = new CommentCollector();
         int maxRounds = 15;
 
@@ -357,7 +357,7 @@ public sealed class HarnessBrain
         DoneReview:
 
         // Convert collected comments to TaskFindings
-        foreach (var comment in collector.GetAll())
+        foreach (var comment in collector.Snapshot())
         {
             findings.Add(new TaskFinding
             {
@@ -407,7 +407,7 @@ public sealed class HarnessBrain
             }
         };
 
-        var response = await _chatClient.CompleteAsync(messages, _provider, ct: ct);
+        var response = await _chatClient.CompleteAsync(messages, _provider, cancellationToken: ct);
         return response.Content ?? "";
     }
 
@@ -460,11 +460,11 @@ public sealed class HarnessBrain
             IgnoreInaccessible = true,
             MaxRecursionDepth = 15
         })
-        .Where(f => Config.AllowedExtensions.Contains(Path.GetExtension(f).ToLowerInvariant()))
+        .Where(f => Config.AllowedExtensions.IsAllowed(Path.GetExtension(f).ToLowerInvariant()))
         .Where(f =>
         {
             var rel = Path.GetRelativePath(targetPath, f);
-            return !Config.ExcludePatterns.IsExcluded(rel);
+            return !Config.ExcludePatterns.ShouldExclude(rel);
         })
         .ToList();
     }
@@ -521,7 +521,7 @@ public sealed class HarnessBrain
             Description = "LLM-powered code review using tool-use loop",
             RequiresExternalBinary = false,
             IsAvailable = true,
-            SupportedExtensions = new HashSet<string>(Config.AllowedExtensions, StringComparer.OrdinalIgnoreCase),
+            SupportedExtensions = new HashSet<string>(Config.AllowedExtensions.GetAll(), StringComparer.OrdinalIgnoreCase),
             MaxConcurrency = 3,
             Timeout = TimeSpan.FromSeconds(60),
             CostWeight = 0.5f
@@ -545,7 +545,7 @@ public sealed class HarnessBrain
             Description = "Code knowledge graph — structural analysis",
             RequiresExternalBinary = false,
             IsAvailable = true,
-            SupportedExtensions = new HashSet<string>(Config.AllowedExtensions, StringComparer.OrdinalIgnoreCase),
+            SupportedExtensions = new HashSet<string>(Config.AllowedExtensions.GetAll(), StringComparer.OrdinalIgnoreCase),
             MaxConcurrency = 1,
             Timeout = TimeSpan.FromSeconds(60),
             CostWeight = 0.1f

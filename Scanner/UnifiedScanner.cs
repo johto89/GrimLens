@@ -48,7 +48,7 @@ public sealed class UnifiedScanner
         ScanTrace.Write($"Starting unified scan: {_targetDirectory}");
 
         // Discover source files once — shared across pattern scanner + secret scanner
-        var files = FileHelper.GetSourceCodeFiles(_targetDirectory, _options.MaxFiles);
+        var files = FileHelper.GetSourceCodeFiles(_targetDirectory, false, _options.MaxFiles, out _);
         report.TotalFilesScanned = files.Count;
         ScanTrace.Write($"Discovered {files.Count} source files");
 
@@ -159,26 +159,19 @@ public sealed class UnifiedScanner
         try
         {
             var sw = Stopwatch.StartNew();
-            var scanner = new SecretFileScanner();
-            var allFindings = new List<ScannerFinding>();
-
-            foreach (var file in files)
+            var secretResults = SecretFileScanner.Scan(_targetDirectory, _options.MaxFiles);
+            var allFindings = secretResults.Select(vr => new ScannerFinding
             {
-                ct.ThrowIfCancellationRequested();
-                var results = scanner.ScanFile(file);
-                allFindings.AddRange(results.Select(vr => new ScannerFinding
-                {
-                    Source = "SecretScanner",
-                    Title = vr.Type,
-                    Severity = vr.Severity,
-                    Description = vr.Description,
-                    FilePath = Path.GetRelativePath(_targetDirectory, vr.FilePath),
-                    LineNumber = vr.LineNumber,
-                    CodeSnippet = vr.CodeSnippet,
-                    Confidence = vr.Confidence,
-                    Language = vr.Language
-                }));
-            }
+                Source = "SecretScanner",
+                Title = vr.Type,
+                Severity = vr.Severity,
+                Description = vr.Description,
+                FilePath = Path.GetRelativePath(_targetDirectory, vr.FilePath),
+                LineNumber = vr.LineNumber,
+                CodeSnippet = vr.CodeSnippet,
+                Confidence = vr.Confidence,
+                Language = vr.Language
+            }).ToList();
 
             sw.Stop();
             ScanTrace.Write($"[{toolName}] {allFindings.Count} findings in {sw.Elapsed.TotalSeconds:F1}s");

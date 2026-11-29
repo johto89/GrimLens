@@ -53,28 +53,27 @@ public sealed class PatternLookupTool : IAgentTool
 
         IEnumerable<Scanner.Models.VulnerabilityPattern> filtered = allPatterns;
 
-        // Exact ID lookup
+        // Exact type/ID lookup
         if (!string.IsNullOrWhiteSpace(patternId))
         {
             filtered = filtered.Where(p =>
-                p.Id.Equals(patternId, StringComparison.OrdinalIgnoreCase));
+                p.Type.Equals(patternId, StringComparison.OrdinalIgnoreCase));
         }
 
-        // Keyword search in name + description
+        // Keyword search in type + description
         if (!string.IsNullOrWhiteSpace(keyword))
         {
             var kws = keyword.ToLowerInvariant();
             filtered = filtered.Where(p =>
-                (p.Name?.Contains(kws, StringComparison.OrdinalIgnoreCase) == true) ||
-                (p.Description?.Contains(kws, StringComparison.OrdinalIgnoreCase) == true) ||
-                (p.Recommendation?.Contains(kws, StringComparison.OrdinalIgnoreCase) == true));
+                (p.Type?.Contains(kws, StringComparison.OrdinalIgnoreCase) == true) ||
+                (p.Description?.Contains(kws, StringComparison.OrdinalIgnoreCase) == true));
         }
 
         // Language filter
         if (!string.IsNullOrWhiteSpace(language))
         {
             filtered = filtered.Where(p =>
-                p.Language?.Equals(language, StringComparison.OrdinalIgnoreCase) == true);
+                p.SupportedLanguages.Any(l => l.Equals(language, StringComparison.OrdinalIgnoreCase)));
         }
 
         // Severity filter
@@ -86,13 +85,11 @@ public sealed class PatternLookupTool : IAgentTool
 
         var results = filtered.Take(20).Select(p => new
         {
-            id = p.Id,
-            name = p.Name,
-            language = p.Language,
+            id = p.Type,
+            name = p.Type,
+            languages = p.SupportedLanguages,
             severity = p.Severity,
-            description = p.Description,
-            recommendation = p.Recommendation,
-            cwe = p.CweId
+            description = p.Description
         }).ToList();
 
         return Task.FromResult(JsonSerializer.Serialize(new

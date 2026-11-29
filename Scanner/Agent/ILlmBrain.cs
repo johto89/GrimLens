@@ -34,6 +34,7 @@ public sealed class AgentMessage
     public string Content { get; set; } = "";
     public string? ToolCallId { get; set; }           // For tool result messages
     public string? Name { get; set; }                 // Tool name for tool results
+    public List<AgentToolCall>? ToolCalls { get; set; } // Tool calls from assistant
 }
 
 /// <summary>
