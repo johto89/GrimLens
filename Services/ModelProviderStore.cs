@@ -285,28 +285,50 @@ public sealed class ModelProviderStore
     {
         return
         [
-            // ── OpenAI ──────────────────────────────────────────────────
-            new() { Name = "gpt-4o", Type = ProviderType.OpenAi, BaseUrl = "https://api.openai.com/v1",
-                    ModelId = "gpt-4o", Group = "openai", Temperature = 0.2, MaxTokens = 4096 },
-            new() { Name = "gpt-4o-mini", Type = ProviderType.OpenAi, BaseUrl = "https://api.openai.com/v1",
-                    ModelId = "gpt-4o-mini", Group = "openai", Temperature = 0.2, MaxTokens = 4096 },
-            new() { Name = "o3-mini", Type = ProviderType.OpenAi, BaseUrl = "https://api.openai.com/v1",
-                    ModelId = "o3-mini", Group = "openai", Temperature = 1.0, MaxTokens = 16384 },
-
             // ── Anthropic ───────────────────────────────────────────────
             new() { Name = "claude-sonnet", Type = ProviderType.Anthropic, BaseUrl = "https://api.anthropic.com",
                     ModelId = "claude-sonnet-4-20250514", Group = "anthropic", Temperature = 0.2, MaxTokens = 4096 },
-            new() { Name = "claude-haiku", Type = ProviderType.Anthropic, BaseUrl = "https://api.anthropic.com",
-                    ModelId = "claude-haiku-4-20250514", Group = "anthropic", Temperature = 0.2, MaxTokens = 4096 },
-            new() { Name = "claude-opus", Type = ProviderType.Anthropic, BaseUrl = "https://api.anthropic.com",
-                    ModelId = "claude-opus-4-20250514", Group = "anthropic", Temperature = 0.2, MaxTokens = 4096 },
+
+            // ── Codex (OAuth — ChatGPT Plus/Pro subscription) ───────────
+            new() { Name = "codex", Type = ProviderType.Codex,
+                    BaseUrl = "https://chatgpt.com/backend-api/codex/v1", ModelId = "gpt-5.3-codex",
+                    Group = "codex", Enabled = false, Temperature = 0.2, MaxTokens = 16384 },
+
+            // ── Deep Hat V3 (Kindo) ─────────────────────────────────────
+            new() { Name = "deephat-v3", Type = ProviderType.OpenAi,
+                    BaseUrl = "https://api.kindo.ai/v1", ModelId = "deephat-v3",
+                    Group = "kindo", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
+
+            // ── GitHub Copilot (device code flow) ───────────────────────
+            new() { Name = "copilot", Type = ProviderType.Copilot,
+                    BaseUrl = "https://api.githubcopilot.com/v1", ModelId = "gpt-5.4",
+                    Group = "copilot", Enabled = false, Temperature = 0.2, MaxTokens = 4096 },
+
+            // ── Groq (Free) ─────────────────────────────────────────────
+            new() { Name = "groq/llama-3.1-8b", Type = ProviderType.OpenAi,
+                    BaseUrl = "https://api.groq.com/openai/v1", ModelId = "llama-3.1-8b-instant",
+                    Group = "groq", Enabled = false, Temperature = 0.2, MaxTokens = 4096 },
+
+            // ── LM Studio (local — supports ModelId "auto") ─────────────
+            new() { Name = "lm-studio", Type = ProviderType.LmStudio,
+                    BaseUrl = "http://localhost:1234/v1", ModelId = "auto",
+                    Group = "lmstudio", Enabled = false, Temperature = 0.2, MaxTokens = 4096 },
+
+            // ── Ollama (local — BaseUrl has NO /v1) ─────────────────────
+            new() { Name = "ollama", Type = ProviderType.Ollama,
+                    BaseUrl = "http://localhost:11434", ModelId = "qwen2.5:0.5b",
+                    Group = "ollama", Enabled = false, Temperature = 0.2, MaxTokens = 4096 },
+
+            // ── OpenAI ──────────────────────────────────────────────────
+            new() { Name = "gpt-4o-mini", Type = ProviderType.OpenAi, BaseUrl = "https://api.openai.com/v1",
+                    ModelId = "gpt-4o-mini", Group = "openai", Temperature = 0.2, MaxTokens = 4096 },
 
             // ── OpenCode Free (6 models — no API key needed) ────────────
-            new() { Name = "opencode/deepseek-free", Type = ProviderType.OpenCode,
-                    BaseUrl = "http://localhost:4096/v1", ModelId = "opencode/deepseek-v4.1-flash-free",
-                    Group = "opencode-free", Enabled = true, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode/beam-free", Type = ProviderType.OpenCode,
                     BaseUrl = "http://localhost:4096/v1", ModelId = "opencode/beam-free",
+                    Group = "opencode-free", Enabled = true, Temperature = 0.2, MaxTokens = 8192 },
+            new() { Name = "opencode/deepseek-free", Type = ProviderType.OpenCode,
+                    BaseUrl = "http://localhost:4096/v1", ModelId = "opencode/deepseek-v4.1-flash-free",
                     Group = "opencode-free", Enabled = true, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode/flint-free", Type = ProviderType.OpenCode,
                     BaseUrl = "http://localhost:4096/v1", ModelId = "opencode/flint-40b-free",
@@ -321,90 +343,68 @@ public sealed class ModelProviderStore
                     BaseUrl = "http://localhost:4096/v1", ModelId = "opencode/nemotron-3.5-super-vl-free",
                     Group = "opencode-free", Enabled = true, Temperature = 0.2, MaxTokens = 8192 },
 
+            // ── OpenCode Local (codex/copilot fallback) ─────────────────
+            new() { Name = "opencode/codex", Type = ProviderType.OpenCode,
+                    BaseUrl = "http://localhost:4096/v1", ModelId = "opencode/codex",
+                    Group = "opencode-local", Enabled = true, Temperature = 0.2, MaxTokens = 8192 },
+            new() { Name = "opencode/copilot", Type = ProviderType.OpenCode,
+                    BaseUrl = "http://localhost:4096/v1", ModelId = "opencode/copilot",
+                    Group = "opencode-local", Enabled = true, Temperature = 0.2, MaxTokens = 8192 },
+
             // ── OpenCode Go (16 models — requires opencode CLI auth) ────
-            new() { Name = "opencode-go/deepseek-v3", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "deepseek-chat",
+            new() { Name = "opencode-go/beam", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "beam-free",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
-            new() { Name = "opencode-go/deepseek-r1", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "deepseek-reasoner",
+            new() { Name = "opencode-go/claude-haiku", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "claude-haiku-5-5",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
-            new() { Name = "opencode-go/gpt-4.1-mini", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "gpt-4.1-mini",
+            new() { Name = "opencode-go/deepseek-v4-pro", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "deepseek-v4-pro",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
-            new() { Name = "opencode-go/gpt-4.1-nano", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "gpt-4.1-nano",
+            new() { Name = "opencode-go/deepseek-v4.1-flash", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "deepseek-v4.1-flash",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
-            new() { Name = "opencode-go/o4-mini", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "o4-mini",
-                    Group = "opencode-go", Enabled = false, Temperature = 1.0, MaxTokens = 16384 },
-            new() { Name = "opencode-go/claude-sonnet", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "claude-sonnet-4-20250514",
+            new() { Name = "opencode-go/glm-5.3", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "glm-5.3",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
-            new() { Name = "opencode-go/gemini-2.5-flash", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "gemini-2.5-flash-preview-04-17",
+            new() { Name = "opencode-go/glm-5.3-flash", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "glm-5.3-flash",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
-            new() { Name = "opencode-go/gemini-2.5-pro", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "gemini-2.5-pro-preview-05-06",
+            new() { Name = "opencode-go/gpt-6-luna", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "gpt-6-luna",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
-            new() { Name = "opencode-go/llama-4-scout", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "meta-llama/Llama-4-Scout-17B-16E-Instruct",
+            new() { Name = "opencode-go/grok-4.7", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "grok-4.7",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
-            new() { Name = "opencode-go/llama-4-maverick", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
+            new() { Name = "opencode-go/iceman-free", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "iceman-contributor-free",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
-            new() { Name = "opencode-go/qwen-3-235b", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "Qwen/Qwen3-235B-A22B",
+            new() { Name = "opencode-go/kimi-k2.7-code", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "kimi-k2.7-code",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
-            new() { Name = "opencode-go/qwen-3-30b", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "Qwen/Qwen3-30B-A3B",
+            new() { Name = "opencode-go/kimi-k3", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "kimi-k3",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
-            new() { Name = "opencode-go/codex-mini", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "codex-mini-latest",
-                    Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 16384 },
-            new() { Name = "opencode-go/o3", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "o3",
-                    Group = "opencode-go", Enabled = false, Temperature = 1.0, MaxTokens = 16384 },
-            new() { Name = "opencode-go/o3-mini", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "o3-mini",
-                    Group = "opencode-go", Enabled = false, Temperature = 1.0, MaxTokens = 16384 },
-            new() { Name = "opencode-go/grok-3-mini", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "grok-3-mini-fast-latest",
+            new() { Name = "opencode-go/longcat-2.0", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "longcat-2.0",
+                    Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
+            new() { Name = "opencode-go/mimo-v2.6-flash", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "mimo-v2.6-flash",
+                    Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
+            new() { Name = "opencode-go/minimax-m3.1-flash", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "minimax-m3.1-flash",
+                    Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
+            new() { Name = "opencode-go/qwen3.8-flash", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "qwen3.8-flash",
+                    Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
+            new() { Name = "opencode-go/step-5-preview", Type = ProviderType.OpenCode,
+                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "step-5-preview",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
 
-            // ── Deep Hat V3 (Kindo) ─────────────────────────────────────
-            new() { Name = "deephat-v3", Type = ProviderType.OpenAi,
-                    BaseUrl = "https://api.kindo.ai/v1", ModelId = "deephat-v3",
-                    Group = "kindo", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
-
-            // ── Groq ────────────────────────────────────────────────────
-            new() { Name = "groq/llama-3.3-70b", Type = ProviderType.OpenAi,
-                    BaseUrl = "https://api.groq.com/openai/v1", ModelId = "llama-3.3-70b-versatile",
-                    Group = "groq", Enabled = false, Temperature = 0.2, MaxTokens = 4096 },
-
-            // ── OpenRouter ──────────────────────────────────────────────
-            new() { Name = "openrouter/auto", Type = ProviderType.OpenAi,
-                    BaseUrl = "https://openrouter.ai/api/v1", ModelId = "openrouter/auto",
+            // ── OpenRouter (Free) ───────────────────────────────────────
+            new() { Name = "openrouter/llama-3.1-8b", Type = ProviderType.OpenAi,
+                    BaseUrl = "https://openrouter.ai/api/v1", ModelId = "meta-llama/llama-3.1-8b-instruct:free",
                     Group = "openrouter", Enabled = false, Temperature = 0.2, MaxTokens = 4096 },
-
-            // ── Ollama (local — BaseUrl has NO /v1) ─────────────────────
-            new() { Name = "ollama", Type = ProviderType.Ollama,
-                    BaseUrl = "http://localhost:11434", ModelId = "llama3.1",
-                    Group = "ollama", Enabled = false, Temperature = 0.2, MaxTokens = 4096 },
-
-            // ── LM Studio (local — supports ModelId "auto") ─────────────
-            new() { Name = "lm-studio", Type = ProviderType.LmStudio,
-                    BaseUrl = "http://localhost:1234/v1", ModelId = "auto",
-                    Group = "lmstudio", Enabled = false, Temperature = 0.2, MaxTokens = 4096 },
-
-            // ── Codex (OAuth — no API key) ──────────────────────────────
-            new() { Name = "codex", Type = ProviderType.Codex,
-                    BaseUrl = "https://chatgpt.com/backend-api/codex/v1", ModelId = "codex-mini-latest",
-                    Group = "codex", Enabled = false, Temperature = 0.2, MaxTokens = 16384 },
-
-            // ── GitHub Copilot (device code flow — no API key) ──────────
-            new() { Name = "copilot", Type = ProviderType.Copilot,
-                    BaseUrl = "https://api.githubcopilot.com/v1", ModelId = "gpt-4o",
-                    Group = "copilot", Enabled = false, Temperature = 0.2, MaxTokens = 4096 },
         ];
     }
 }

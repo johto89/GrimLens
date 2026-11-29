@@ -28,7 +28,11 @@ public static class CliMode
         }
 
         Console.WriteLine();
-        Console.WriteLine($"  Selected: {provider.Name} ({provider.ModelId})");
+        Console.ForegroundColor = ConsoleColor.White;
+        Console.Write("  Model: ");
+        Console.ForegroundColor = ConsoleColor.Cyan;
+        Console.WriteLine($"{provider.Name} ({provider.ModelId})");
+        Console.ResetColor();
         Console.WriteLine();
 
         await CommandLoopAsync(store, provider, ct);
@@ -175,7 +179,37 @@ public static class CliMode
         return sb.ToString();
     }
 
-    // ── Command Loop ────────────────────────────────────────────────────────
+    // ── Agent System Prompt ────────────────────────────────────────────────
+
+    private const string AgentSystemPrompt = """
+        You are GrimLens — a security-focused code review agent. You help users analyze source code for vulnerabilities, security issues, and code quality problems.
+
+        ## Your Capabilities
+        - **Source code scanning**: Analyze directories or files for security vulnerabilities using multiple detection engines (Semgrep, CodeQL, pattern matching, taint analysis, dependency checking)
+        - **Security review**: Review code for OWASP Top 10, injection flaws, authentication issues, cryptographic weaknesses, and more
+        - **Code quality**: Identify code smells, complexity issues, and maintainability problems
+        - **Threat modeling**: Analyze attack surfaces and potential threat vectors in codebases
+
+        ## How to Trigger a Scan
+        When the user asks you to scan, review, or analyze source code, you MUST respond with a JSON tool call block at the END of your message:
+
+        ```grimlens-action
+        {"action":"scan","path":"<absolute_or_relative_path>","pipeline":"harness","options":{}}
+        ```
+
+        Pipeline options: "harness" (default, Graph+Semgrep+LLM), "scanner" (deterministic+Agent verify), "legacy" (LLM-only)
+        Options: "codeql":true, "no_semgrep":true, "no_graph":true, "no_dataflow":true, "scanner_only":true, "verbose":true, "language":"csharp"
+
+        ## Rules
+        - If the user mentions a path, use it in the scan action
+        - If no path is given but context suggests scanning, ask which directory
+        - For general security questions (not about a specific codebase), answer directly without triggering a scan
+        - Always respond in the same language the user uses
+        - Be concise and direct — you are a security tool, not a chatbot
+        - When introducing yourself, mention your scanning capabilities briefly
+        """;
+
+    // ── Conversational Agent Loop ───────────────────────────────────────
 
     private static async Task CommandLoopAsync(
         ModelProviderStore store,
@@ -183,8 +217,18 @@ public static class CliMode
         CancellationToken ct)
     {
         var chatClient = new UnifiedChatClient();
+        var conversationHistory = new List<ChatMessage>
+        {
+            ChatMessage.System(AgentSystemPrompt)
+        };
 
-        PrintHelp();
+        PrintAgentHelp();
+
+        Console.ForegroundColor = ConsoleColor.DarkGray;
+        Console.WriteLine("  Type a message to chat with GrimLens, or use /commands.");
+        Console.WriteLine("  Example: \"scan the ./src directory for security issues\"");
+        Console.ResetColor();
+        Console.WriteLine();
 
         while (!ct.IsCancellationRequested)
         {
@@ -195,96 +239,372 @@ public static class CliMode
             var line = Console.ReadLine()?.Trim();
             if (string.IsNullOrEmpty(line)) continue;
 
-            // Parse command and flags
-            var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var command = tokens[0].ToLowerInvariant();
-
-            switch (command)
+            // ── Slash commands (start with /) ──
+            if (line.StartsWith('/'))
             {
-                case "scan":
-                    await HandleScanCommand(chatClient, provider, tokens, ct);
-                    break;
+                var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var cmd = tokens[0].ToLowerInvariant();
 
-                case "model":
-                    var newProvider = await SelectModelAsync(store, ct);
-                    if (newProvider != null)
+                switch (cmd)
+                {
+                    case "/model" when tokens.Length > 1:
+                        // /model <number> — switch by global index (matches /models numbering)
+                        if (int.TryParse(tokens[1], out var modelIdx))
+                        {
+                            var orderedModels = GetOrderedProviderList(store);
+                            if (modelIdx >= 1 && modelIdx <= orderedModels.Count)
+                            {
+                                provider = orderedModels[modelIdx - 1];
+                                store.SetLastSelected(provider.Name);
+                                Console.ForegroundColor = ConsoleColor.Green;
+                                Console.WriteLine($"  ✓ Switched to: {provider.Name} ({provider.ModelId})");
+                                Console.ResetColor();
+                            }
+                            else
+                            {
+                                Console.ForegroundColor = ConsoleColor.Yellow;
+                                Console.WriteLine($"  Invalid index. Use /models to see providers (1-{orderedModels.Count}).");
+                                Console.ResetColor();
+                            }
+                        }
+                        else
+                        {
+                            // /model <name> — switch by name (fuzzy match)
+                            var searchTerm = string.Join(' ', tokens.Skip(1));
+                            var match = store.AllProviders.FirstOrDefault(p =>
+                                p.Name.Contains(searchTerm, StringComparison.OrdinalIgnoreCase) ||
+                                p.ModelId.Contains(searchTerm, StringComparison.OrdinalIgnoreCase));
+                            if (match != null)
+                            {
+                                provider = match;
+                                store.SetLastSelected(provider.Name);
+                                Console.ForegroundColor = ConsoleColor.Green;
+                                Console.WriteLine($"  ✓ Switched to: {provider.Name} ({provider.ModelId})");
+                                Console.ResetColor();
+                            }
+                            else
+                            {
+                                Console.ForegroundColor = ConsoleColor.Yellow;
+                                Console.WriteLine($"  Model not found: {searchTerm}. Use /models to see all.");
+                                Console.ResetColor();
+                            }
+                        }
+                        break;
+
+                    case "/model":
+                        var newProvider = await SelectModelAsync(store, ct);
+                        if (newProvider != null)
+                        {
+                            provider = newProvider;
+                            Console.ForegroundColor = ConsoleColor.Green;
+                            Console.WriteLine($"  ✓ Switched to: {provider.Name} ({provider.ModelId})");
+                            Console.ResetColor();
+                        }
+                        break;
+
+                    case "/models":
+                        await HandleModelsCommand(store, chatClient, ct);
+                        break;
+
+                    case "/models-refresh" or "/refresh":
+                        Console.ForegroundColor = ConsoleColor.DarkGray;
+                        Console.WriteLine("  Refreshing provider status...");
+                        Console.ResetColor();
+                        await HandleModelsCommand(store, chatClient, ct);
+                        break;
+
+                    case "/apikey":
+                        await SetupApiKeysAsync(store, ct);
+                        break;
+
+                    case "/serve":
+                        await HandleServeCommand(chatClient, provider, tokens, ct);
+                        break;
+
+                    case "/clear":
+                        conversationHistory.Clear();
+                        conversationHistory.Add(ChatMessage.System(AgentSystemPrompt));
+                        Console.ForegroundColor = ConsoleColor.Green;
+                        Console.WriteLine("  ✓ Conversation cleared.");
+                        Console.ResetColor();
+                        break;
+
+                    case "/help":
+                        PrintAgentHelp();
+                        break;
+
+                    case "/exit" or "/quit" or "/q":
+                        Console.WriteLine("  Goodbye!");
+                        return;
+
+                    default:
+                        Console.ForegroundColor = ConsoleColor.Yellow;
+                        Console.WriteLine($"  Unknown command: {cmd}. Type /help for usage.");
+                        Console.ResetColor();
+                        break;
+                }
+
+                Console.WriteLine();
+                continue;
+            }
+
+            // ── Natural language → send to LLM agent ──
+            conversationHistory.Add(ChatMessage.User(line));
+
+            // Keep conversation history manageable (last 20 exchanges + system)
+            if (conversationHistory.Count > 41)
+            {
+                var system = conversationHistory[0];
+                conversationHistory = [system, .. conversationHistory.Skip(conversationHistory.Count - 40)];
+            }
+
+            try
+            {
+                Console.ForegroundColor = ConsoleColor.DarkGray;
+                Console.Write("  ⏳ ");
+                Console.ResetColor();
+
+                var response = await chatClient.CompleteAsync(conversationHistory, provider, ct: ct);
+                var content = response.Content?.Trim() ?? "";
+
+                conversationHistory.Add(ChatMessage.Assistant(content));
+
+                // Extract and handle grimlens-action blocks
+                var (displayText, action) = ExtractAgentAction(content);
+
+                // Print agent response
+                Console.WriteLine();
+                if (!string.IsNullOrEmpty(displayText))
+                {
+                    Console.ForegroundColor = ConsoleColor.White;
+                    foreach (var responseLine in displayText.Split('\n'))
                     {
-                        provider = newProvider;
-                        Console.WriteLine($"  Switched to: {provider.Name}");
+                        Console.WriteLine($"  {responseLine}");
                     }
-                    break;
-
-                case "apikey":
-                    await SetupApiKeysAsync(store, ct);
-                    break;
-
-                case "models":
-                    await HandleModelsCommand(store, chatClient, ct);
-                    break;
-
-                case "help":
-                    PrintHelp();
-                    break;
-
-                case "serve":
-                    await HandleServeCommand(chatClient, provider, tokens, ct);
-                    break;
-
-                case "exit" or "quit" or "q":
-                    Console.WriteLine("  Goodbye!");
-                    return;
-
-                default:
-                    Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine($"  Unknown command: {command}. Type 'help' for usage.");
                     Console.ResetColor();
-                    break;
+                }
+
+                // Execute scan if agent requested it
+                if (action != null)
+                {
+                    Console.WriteLine();
+                    await ExecuteAgentAction(chatClient, provider, action, ct);
+                }
+
+                Console.WriteLine();
+            }
+            catch (OperationCanceledException)
+            {
+                Console.WriteLine("  Cancelled.");
+            }
+            catch (Exception ex)
+            {
+                Console.ForegroundColor = ConsoleColor.Red;
+                Console.WriteLine($"  Error: {ex.Message}");
+                Console.ResetColor();
+
+                // Remove failed user message from history
+                if (conversationHistory.Count > 1 &&
+                    conversationHistory[^1].Role == "user")
+                {
+                    conversationHistory.RemoveAt(conversationHistory.Count - 1);
+                }
+                Console.WriteLine();
             }
         }
     }
 
-    private static void PrintHelp()
+    // ── Agent Action Parsing ────────────────────────────────────────────
+
+    private static (string displayText, AgentAction? action) ExtractAgentAction(string content)
     {
-        Console.WriteLine("  Commands:");
+        const string actionStart = "```grimlens-action";
+        const string actionEnd = "```";
+
+        var startIdx = content.IndexOf(actionStart, StringComparison.OrdinalIgnoreCase);
+        if (startIdx < 0)
+            return (content, null);
+
+        var jsonStart = startIdx + actionStart.Length;
+        var endIdx = content.IndexOf(actionEnd, jsonStart, StringComparison.Ordinal);
+        if (endIdx < 0)
+            return (content, null);
+
+        var jsonStr = content[jsonStart..endIdx].Trim();
+        var displayText = content[..startIdx].TrimEnd();
+
+        try
+        {
+            var action = System.Text.Json.JsonSerializer.Deserialize<AgentAction>(jsonStr,
+                new System.Text.Json.JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                });
+            return (displayText, action);
+        }
+        catch
+        {
+            return (content, null);
+        }
+    }
+
+    private static async Task ExecuteAgentAction(
+        UnifiedChatClient chatClient,
+        ModelProviderConfig provider,
+        AgentAction action,
+        CancellationToken ct)
+    {
+        if (!string.Equals(action.Action, "scan", StringComparison.OrdinalIgnoreCase))
+        {
+            Console.ForegroundColor = ConsoleColor.Yellow;
+            Console.WriteLine($"  Unknown action: {action.Action}");
+            Console.ResetColor();
+            return;
+        }
+
+        if (string.IsNullOrEmpty(action.Path))
+        {
+            Console.ForegroundColor = ConsoleColor.Yellow;
+            Console.WriteLine("  No path specified for scan.");
+            Console.ResetColor();
+            return;
+        }
+
+        var fullPath = Path.GetFullPath(action.Path);
+        if (!File.Exists(fullPath) && !Directory.Exists(fullPath))
+        {
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.WriteLine($"  Path not found: {fullPath}");
+            Console.ResetColor();
+            return;
+        }
+
+        var opts = action.Options ?? new AgentActionOptions();
+        var pipeline = action.Pipeline?.ToLowerInvariant() ?? "harness";
+
+        var scanOptions = new ScanOptions
+        {
+            TargetPath = fullPath,
+            Language = opts.Language,
+            MaxConcurrency = 4,
+            UseCodeql = opts.Codeql,
+            UseSemgrep = !opts.NoSemgrep,
+            UseGraph = !opts.NoGraph,
+            UseHarness = pipeline == "harness",
+            UseScanner = pipeline == "scanner",
+            ScannerOnly = opts.ScannerOnly,
+            OutputDirectory = "grimlens-output",
+            SkipNvdUpdate = true,
+            Verbose = opts.Verbose
+        };
+
+        // Print scan config
+        Console.ForegroundColor = ConsoleColor.DarkMagenta;
+        Console.WriteLine("  ┌─────────────────────────────────────────────┐");
+        Console.WriteLine("  │  GrimLens Scan Triggered by Agent           │");
+        Console.WriteLine("  └─────────────────────────────────────────────┘");
+        Console.ResetColor();
+        Console.WriteLine($"  Target   : {fullPath}");
+        Console.Write("  Pipeline : ");
+
+        switch (pipeline)
+        {
+            case "scanner":
+                Console.ForegroundColor = ConsoleColor.Red;
+                Console.WriteLine("Scanner (Deterministic + Agent Verify)");
+                break;
+            case "legacy":
+                Console.ForegroundColor = ConsoleColor.DarkGray;
+                Console.WriteLine("Legacy (LLM-only)");
+                break;
+            default:
+                Console.ForegroundColor = ConsoleColor.Magenta;
+                Console.WriteLine("Harness (Graph + Semgrep + LLM)");
+                break;
+        }
+        Console.ResetColor();
+        Console.WriteLine();
+
+        // Build scan tokens for HandleScanCommand compatibility
+        var tokenList = new List<string> { "scan", fullPath };
+        if (opts.Codeql) tokenList.Add("--codeql");
+        if (opts.NoSemgrep) tokenList.Add("--no-semgrep");
+        if (opts.NoGraph) tokenList.Add("--no-graph");
+        if (opts.NoDataflow) tokenList.Add("--no-dataflow");
+        if (opts.Verbose) tokenList.Add("--verbose");
+        if (opts.ScannerOnly) tokenList.Add("--scanner-only");
+        else if (pipeline == "scanner") tokenList.Add("--scanner");
+        if (pipeline == "legacy") tokenList.Add("--legacy");
+        if (!string.IsNullOrEmpty(opts.Language)) { tokenList.Add("--lang"); tokenList.Add(opts.Language); }
+
+        await HandleScanCommand(chatClient, provider, tokenList.ToArray(), ct);
+    }
+
+    // ── Agent Action Models ──────────────────────────────────────────────
+
+    private sealed class AgentAction
+    {
+        public string Action { get; set; } = "";
+        public string? Path { get; set; }
+        public string? Pipeline { get; set; }
+        public AgentActionOptions? Options { get; set; }
+    }
+
+    private sealed class AgentActionOptions
+    {
+        public bool Codeql { get; set; }
+        public bool NoSemgrep { get; set; }
+        public bool NoGraph { get; set; }
+        public bool NoDataflow { get; set; }
+        public bool ScannerOnly { get; set; }
+        public bool Verbose { get; set; }
+        public string? Language { get; set; }
+    }
+
+    private static void PrintAgentHelp()
+    {
+        Console.ForegroundColor = ConsoleColor.DarkGray;
+        Console.WriteLine("  ╭──────────────────────────────────────────────────╮");
+        Console.WriteLine("  │  Commands (prefix with /)                       │");
+        Console.WriteLine("  ├──────────────────────────────────────────────────┤");
         Console.ForegroundColor = ConsoleColor.White;
-        Console.WriteLine("    scan <path> [flags]  - Scan directory/file for vulnerabilities");
-        Console.WriteLine("    model               - Switch model");
-        Console.WriteLine("    models              - List all providers with status");
-        Console.WriteLine("    apikey              - Update API keys");
-        Console.WriteLine("    help                - Show this help");
-        Console.WriteLine("    exit                - Exit");
+        Console.Write("  │  ");
+        Console.ForegroundColor = ConsoleColor.Cyan;
+        Console.Write("/models");
         Console.ResetColor();
-        Console.WriteLine();
+        Console.WriteLine("      list all models with status           │");
+        Console.ForegroundColor = ConsoleColor.White;
+        Console.Write("  │  ");
+        Console.ForegroundColor = ConsoleColor.Cyan;
+        Console.Write("/model <n>");
+        Console.ResetColor();
+        Console.WriteLine("   switch model by number or name        │");
+        Console.ForegroundColor = ConsoleColor.White;
+        Console.Write("  │  ");
+        Console.ForegroundColor = ConsoleColor.Cyan;
+        Console.Write("/apikey");
+        Console.ResetColor();
+        Console.WriteLine("      configure API keys                   │");
+        Console.ForegroundColor = ConsoleColor.White;
+        Console.Write("  │  ");
+        Console.ForegroundColor = ConsoleColor.Cyan;
+        Console.Write("/clear");
+        Console.ResetColor();
+        Console.WriteLine("       clear conversation history           │");
+        Console.ForegroundColor = ConsoleColor.White;
+        Console.Write("  │  ");
+        Console.ForegroundColor = ConsoleColor.Cyan;
+        Console.Write("/help");
+        Console.ResetColor();
+        Console.WriteLine("        show this help                      │");
+        Console.ForegroundColor = ConsoleColor.White;
+        Console.Write("  │  ");
+        Console.ForegroundColor = ConsoleColor.Cyan;
+        Console.Write("/exit");
+        Console.ResetColor();
+        Console.WriteLine("        exit GrimLens                       │");
         Console.ForegroundColor = ConsoleColor.DarkGray;
-        Console.WriteLine("  Harness flags:");
-        Console.WriteLine("    --codeql            Enable CodeQL analysis (slower, needs codeql CLI)");
-        Console.WriteLine("    --no-semgrep        Disable Semgrep");
-        Console.WriteLine("    --no-graph          Disable code graph building");
-        Console.WriteLine("    --no-dataflow       Disable taint/dataflow analysis");
-        Console.WriteLine("    --concurrency <n>   Max parallel files (default: 4)");
-        Console.WriteLine("    --lang <language>   Filter by language");
-        Console.WriteLine("    --legacy            Use old flat LLM-only pipeline");
-        Console.ResetColor();
-        Console.WriteLine();
-        Console.ForegroundColor = ConsoleColor.Red;
-        Console.WriteLine("  Scanner pipeline:");
-        Console.ResetColor();
-        Console.ForegroundColor = ConsoleColor.DarkGray;
-        Console.WriteLine("    --scanner           Use Scanner pipeline (deterministic + Agent verify)");
-        Console.WriteLine("    --scanner-only      Scanner only, skip Agent verification");
-        Console.WriteLine("    -o, --output <dir>  Output directory (default: grimlens-output)");
-        Console.WriteLine("    --nvd-update        Download/update NVD database (default: skip)");
-        Console.WriteLine("    -v, --verbose       Verbose scanner output");
-        Console.WriteLine("    Tools auto-detect: RetireJs, DependencyCheck, Semgrep");
-        Console.ResetColor();
-        Console.WriteLine();
-        Console.ForegroundColor = ConsoleColor.Red;
-        Console.WriteLine("  Agent server (expose tools for external AI):");
-        Console.ResetColor();
-        Console.ForegroundColor = ConsoleColor.DarkGray;
-        Console.WriteLine("    serve <path> --mcp      Start MCP server (stdin/stdout, for Claude)");
-        Console.WriteLine("    serve <path> --rest      Start REST API server (HTTP, for any AI)");
-        Console.WriteLine("    serve <path> --rest --port 9100  Custom port (default: 9100)");
+        Console.WriteLine("  ╰──────────────────────────────────────────────────╯");
         Console.ResetColor();
         Console.WriteLine();
     }
@@ -1131,101 +1451,175 @@ public static class CliMode
         }
 
         Console.WriteLine();
-        Console.ForegroundColor = ConsoleColor.White;
-        Console.WriteLine("  ╔═══════════════════════════════════════════════╗");
-        Console.WriteLine("  ║           GrimLens Model Providers            ║");
-        Console.WriteLine("  ╚═══════════════════════════════════════════════╝");
+        Console.ForegroundColor = ConsoleColor.DarkMagenta;
+        Console.WriteLine("  ╔═══════════════════════════════════════════════════════════╗");
+        Console.WriteLine("  ║              GrimLens — Model Providers                   ║");
+        Console.WriteLine("  ╚═══════════════════════════════════════════════════════════╝");
         Console.ResetColor();
         Console.WriteLine();
 
-        // Group by provider type
-        var groups = store.AllProviders
-            .GroupBy(p => p.Type)
-            .OrderBy(g => g.Key);
-
-        foreach (var group in groups)
+        // Use shared ordered list for consistent numbering with /model <number>
+        var groupOrder = new[]
         {
-            var typeName = group.Key switch
+            ("Anthropic", ProviderType.Anthropic, (string?)null),
+            ("Codex", ProviderType.Codex, null),
+            ("Deep Hat V3 (Kindo)", ProviderType.OpenAi, "kindo"),
+            ("GitHub Copilot", ProviderType.Copilot, null),
+            ("Groq", ProviderType.OpenAi, "groq"),
+            ("LM Studio", ProviderType.LmStudio, null),
+            ("Local GGUF", ProviderType.LlamaSharp, null),
+            ("Ollama", ProviderType.Ollama, null),
+            ("OpenAI", ProviderType.OpenAi, "openai"),
+            ("OpenCode free", ProviderType.OpenCode, "opencode-free"),
+            ("OpenCode local", ProviderType.OpenCode, "opencode-local"),
+            ("OpenCode Go", ProviderType.OpenCode, "opencode-go"),
+            ("OpenRouter", ProviderType.OpenAi, "openrouter"),
+        };
+
+        int globalIdx = 1;
+        var allProviders = store.AllProviders;
+        var availableSet = new HashSet<string>(
+            store.AvailableProviders.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (groupLabel, type, groupFilter) in groupOrder)
+        {
+            IEnumerable<ModelProviderConfig> groupProviders;
+
+            if (groupFilter != null)
             {
-                ProviderType.OpenAi => "OpenAI-compatible",
-                ProviderType.Anthropic => "Anthropic Claude",
-                ProviderType.Ollama => "Ollama (local)",
-                ProviderType.LmStudio => "LM Studio (local)",
-                ProviderType.LlamaSharp => "Local GGUF (LLamaSharp)",
-                ProviderType.OpenCode => "OpenCode",
-                ProviderType.Codex => "Codex (OAuth)",
-                ProviderType.Copilot => "GitHub Copilot (OAuth)",
-                _ => group.Key.ToString()
+                groupProviders = allProviders.Where(p =>
+                    p.Type == type &&
+                    p.Group.Equals(groupFilter, StringComparison.OrdinalIgnoreCase));
+            }
+            else
+            {
+                groupProviders = allProviders.Where(p => p.Type == type);
+            }
+
+            var list = groupProviders.ToList();
+            if (list.Count == 0) continue;
+
+            // Group header
+            var typeColor = type switch
+            {
+                ProviderType.Anthropic => ConsoleColor.Magenta,
+                ProviderType.Ollama or ProviderType.LmStudio or ProviderType.LlamaSharp => ConsoleColor.Cyan,
+                ProviderType.OpenCode => ConsoleColor.Yellow,
+                ProviderType.Codex or ProviderType.Copilot => ConsoleColor.Blue,
+                _ => ConsoleColor.Green
             };
 
-            Console.ForegroundColor = ConsoleColor.White;
-            Console.WriteLine($"  ── {typeName} ──");
+            Console.ForegroundColor = typeColor;
+            Console.WriteLine($"  ── {groupLabel} ──");
             Console.ResetColor();
 
-            foreach (var provider in group)
+            foreach (var provider in list)
             {
-                var available = store.AvailableProviders.Any(a =>
-                    a.Name.Equals(provider.Name, StringComparison.OrdinalIgnoreCase));
+                var isAvailable = availableSet.Contains(provider.Name);
 
-                // Status marker
+                // Number + status marker
                 Console.Write("    ");
-                if (available)
+                if (isAvailable)
                 {
                     Console.ForegroundColor = ConsoleColor.Green;
-                    Console.Write("● ");
-                }
-                else if (provider.Enabled)
-                {
-                    Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.Write("○ ");
+                    Console.Write($"[{globalIdx,2}] ● ");
                 }
                 else
                 {
                     Console.ForegroundColor = ConsoleColor.DarkGray;
-                    Console.Write("○ ");
+                    Console.Write($"[{globalIdx,2}] ○ ");
                 }
 
                 // Name
-                Console.Write($"{provider.Name,-30}");
+                Console.ForegroundColor = typeColor;
+                Console.Write($"{provider.Name,-32}");
                 Console.ResetColor();
 
                 // Model ID
                 Console.ForegroundColor = ConsoleColor.DarkGray;
-                Console.Write($" {provider.ModelId}");
+                Console.Write(provider.ModelId);
                 Console.ResetColor();
 
                 // Status labels
                 if (!provider.Enabled)
                 {
                     Console.ForegroundColor = ConsoleColor.DarkGray;
-                    Console.Write(" [disabled]");
+                    Console.Write("  [disabled]");
                     Console.ResetColor();
                 }
                 else if (provider.IsOAuth && string.IsNullOrEmpty(provider.ApiKey))
                 {
                     Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.Write(" [needs login]");
+                    Console.Write("  [needs login]");
                     Console.ResetColor();
                 }
                 else if (provider.RequiresApiKey && string.IsNullOrEmpty(provider.ApiKey))
                 {
                     Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.Write(" [needs key]");
+                    Console.Write("  [needs key]");
                     Console.ResetColor();
                 }
 
                 Console.WriteLine();
+                globalIdx++;
             }
             Console.WriteLine();
         }
 
-        // Show legend
+        // Legend
         Console.ForegroundColor = ConsoleColor.DarkGray;
-        Console.WriteLine("  Legend: ● available  ○ configured but inactive");
-        Console.WriteLine("  Commands: 'model' to switch, 'apikey' to set keys");
+        Console.WriteLine($"  Total: {globalIdx - 1} providers  ● = available  ○ = inactive");
+        Console.WriteLine("  Use /model <number> or /model <name> to switch");
         Console.ResetColor();
         Console.WriteLine();
 
         await Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Returns providers in the same grouped order as /models displays them.
+    /// Used by both /models (display) and /model <number> (selection) to ensure consistent numbering.
+    /// </summary>
+    private static List<ModelProviderConfig> GetOrderedProviderList(ModelProviderStore store)
+    {
+        var groupOrder = new[]
+        {
+            ("Anthropic", ProviderType.Anthropic, (string?)null),
+            ("Codex", ProviderType.Codex, null),
+            ("Deep Hat V3 (Kindo)", ProviderType.OpenAi, "kindo"),
+            ("GitHub Copilot", ProviderType.Copilot, null),
+            ("Groq", ProviderType.OpenAi, "groq"),
+            ("LM Studio", ProviderType.LmStudio, null),
+            ("Local GGUF", ProviderType.LlamaSharp, null),
+            ("Ollama", ProviderType.Ollama, null),
+            ("OpenAI", ProviderType.OpenAi, "openai"),
+            ("OpenCode free", ProviderType.OpenCode, "opencode-free"),
+            ("OpenCode local", ProviderType.OpenCode, "opencode-local"),
+            ("OpenCode Go", ProviderType.OpenCode, "opencode-go"),
+            ("OpenRouter", ProviderType.OpenAi, "openrouter"),
+        };
+
+        var allProviders = store.AllProviders;
+        var result = new List<ModelProviderConfig>();
+
+        foreach (var (_, type, groupFilter) in groupOrder)
+        {
+            IEnumerable<ModelProviderConfig> groupProviders;
+
+            if (groupFilter != null)
+            {
+                groupProviders = allProviders.Where(p =>
+                    p.Type == type &&
+                    p.Group.Equals(groupFilter, StringComparison.OrdinalIgnoreCase));
+            }
+            else
+            {
+                groupProviders = allProviders.Where(p => p.Type == type);
+            }
+
+            result.AddRange(groupProviders);
+        }
+
+        return result;
     }
 }
