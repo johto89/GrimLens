@@ -297,7 +297,7 @@ public sealed class HarnessBrain
             var fileTask = _tree.AddChild(llmNode.Id, $"Review: {relPath}", priority, "llm");
 
             Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine($"  [{fileIndex}/{files.Count}] Reviewing: {relPath}");
+            Console.WriteLine($"  [file {fileIndex}/{files.Count}] Reviewing: {relPath}");
             Console.ResetColor();
 
             _ledger.RecordTaskStart(fileTask.Id);
@@ -315,7 +315,7 @@ public sealed class HarnessBrain
 
                 _tree.MarkCompleted(fileTask.Id, findings);
                 _ledger.RecordTaskComplete(fileTask.Id, $"{findings.Count} findings");
-                Progress?.Report($"  [{fileIndex}/{files.Count}] {relPath}: {findings.Count} LLM finding(s)");
+                Progress?.Report($"  [file {fileIndex}/{files.Count}] {relPath}: {findings.Count} LLM finding(s)");
                 foreach (var f in findings.Take(5))
                 {
                     Progress?.Report($"    {f.Severity,-8} {f.FilePath}:{f.LineNumber} [{f.Category}] {TruncateLine(f.Message)}");
@@ -447,6 +447,9 @@ public sealed class HarnessBrain
         for (int round = 0; round < maxRounds; round++)
         {
             if (ct.IsCancellationRequested) break;
+
+            if (_options.Verbose)
+                Progress?.Report($"    LLM round {round + 1}/{maxRounds}");
 
             var response = await _chatClient.CompleteAsync(messages, _provider, toolDefs, ct);
             messages.Add(new ChatMessage { Role = "assistant", Content = response.Content, ToolCalls = response.ToolCalls });
