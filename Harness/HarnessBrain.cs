@@ -162,12 +162,7 @@ public sealed class HarnessBrain
 
         // Run all available static tools in parallel, then aggregate results.
         Progress?.Invoke("Round 1/3: Independent detection (tools + initial LLM review)...");
-        var activeTools = new List<string> { "Pattern" };
-        if (SemgrepAvailable) activeTools.Add("Semgrep");
-        if (CodeqlAvailable) activeTools.Add("CodeQL");
-        if (RetireJsAvailable) activeTools.Add("RetireJS");
-        if (DependencyCheckAvailable) activeTools.Add("DepCheck");
-        Progress?.Invoke($"  Static analysis: {activeTools.Count} flow(s) → {string.Join(", ", activeTools)}");
+        Progress?.Invoke($"  Static services: Pattern[on], Semgrep[{(SemgrepAvailable ? "on" : "missing")}], CodeQL[{(CodeqlAvailable ? "on" : "missing/off")}], RetireJS[{(RetireJsAvailable ? "on" : "missing")}], DepCheck[{(DependencyCheckAvailable ? "on" : "missing")}]");
 
         var scanTasks = new List<Task<List<TaskFinding>>>();
 
