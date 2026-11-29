@@ -114,7 +114,7 @@ public sealed class ModelProviderConfig
         ProviderType.LlamaSharp => TimeSpan.FromMinutes(10),
         ProviderType.LmStudio => TimeSpan.FromMinutes(5),
         ProviderType.Ollama => TimeSpan.FromMinutes(2),
-        ProviderType.OpenCode => TimeSpan.FromMinutes(5),
+        ProviderType.OpenCode => TimeSpan.FromMinutes(15),
         _ => TimeSpan.FromMinutes(2)
     };
 }

@@ -34,7 +34,7 @@ public sealed class UnifiedChatClient : IChatClient, IDisposable
 
     public UnifiedChatClient(HttpClient? httpClient = null)
     {
-        _httpClient = httpClient ?? new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        _httpClient = httpClient ?? new HttpClient { Timeout = TimeSpan.FromMinutes(20) };
     }
 
     public async Task<ChatResponse> CompleteAsync(

@@ -20,6 +20,16 @@ public static class CliMode
     /// <summary>Maximum LLM tool-use rounds per file review. Default 3. Set via /loop.</summary>
     private static int _maxLlmRounds = 3;
 
+    private static CancellationTokenSource? _currentOperationCts;
+
+    public static bool TryCancelCurrentOperation()
+    {
+        var cts = _currentOperationCts;
+        if (cts == null) return false;
+        cts.Cancel();
+        return true;
+    }
+
     public static async Task RunAsync(ModelProviderStore store, CancellationToken ct)
     {
         PrintBanner();
@@ -382,6 +392,10 @@ public static class CliMode
 
         async Task ProcessNaturalLanguageAsync(string queuedLine)
         {
+            using var opCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _currentOperationCts = opCts;
+            var ct2 = opCts.Token;
+
             conversationHistory.Add(ChatMessage.User(queuedLine));
 
             if (conversationHistory.Count > 41)
@@ -392,14 +406,14 @@ public static class CliMode
 
             try
             {
-                var responseTask = chatClient.CompleteAsync(conversationHistory, provider, cancellationToken: ct);
+                var responseTask = chatClient.CompleteAsync(conversationHistory, provider, cancellationToken: ct2);
                 var spinnerFrames = new[] { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
                 int spinnerIndex = 0;
                 while (!responseTask.IsCompleted)
                 {
                     Console.Write($"\r  {spinnerFrames[spinnerIndex % spinnerFrames.Length]} ");
                     spinnerIndex++;
-                    try { await Task.Delay(80, ct); }
+                    try { await Task.Delay(80, ct2); }
                     catch (OperationCanceledException) { break; }
                 }
                 Console.Write("\r     \r");
@@ -422,13 +436,15 @@ public static class CliMode
                 if (action != null)
                 {
                     Console.WriteLine();
-                    await ExecuteAgentAction(chatClient, provider, action, ct);
+                    await ExecuteAgentAction(chatClient, provider, action, ct2);
                 }
                 Console.WriteLine();
             }
             catch (OperationCanceledException)
             {
                 Console.WriteLine("  Cancelled.");
+                if (conversationHistory.Count > 1 && conversationHistory[^1].Role == "user")
+                    conversationHistory.RemoveAt(conversationHistory.Count - 1);
             }
             catch (Exception ex)
             {
@@ -438,6 +454,10 @@ public static class CliMode
                 if (conversationHistory.Count > 1 && conversationHistory[^1].Role == "user")
                     conversationHistory.RemoveAt(conversationHistory.Count - 1);
                 Console.WriteLine();
+            }
+            finally
+            {
+                _currentOperationCts = null;
             }
         }
 

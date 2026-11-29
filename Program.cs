@@ -18,7 +18,11 @@ internal static class Program
         Console.CancelKeyPress += (_, e) =>
         {
             e.Cancel = true;
-            cts.Cancel();
+            if (!CliMode.TryCancelCurrentOperation())
+            {
+                // Second Ctrl+C when no operation is running exits the app.
+                cts.Cancel();
+            }
         };
 
         var store = new ModelProviderStore();
