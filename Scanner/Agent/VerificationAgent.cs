@@ -114,10 +114,10 @@ public sealed class VerificationAgent
                     """);
             }
 
-            var userMessage = $"""
-                Verify these {findings.Count} finding(s) in file: {filePath}
+            var userMessage = $$"""
+                Verify these {{findings.Count}} finding(s) in file: {{filePath}}
 
-                {findingsText}
+                {{findingsText}}
 
                 Use the available tools to:
                 1. Read the actual source code around each finding (read_source)
@@ -127,11 +127,11 @@ public sealed class VerificationAgent
                 After analysis, provide your final verdict for each finding in this JSON format:
                 ```json
                 [
-                  {{
+                  {
                     "index": 1,
                     "verdict": "confirmed" | "false_positive" | "needs_review",
                     "reasoning": "Brief explanation"
-                  }}
+                  }
                 ]
                 ```
                 """;
