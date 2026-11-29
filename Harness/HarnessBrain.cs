@@ -304,9 +304,12 @@ public sealed class HarnessBrain
 
             try
             {
+                using var fileCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                fileCts.CancelAfter(_options.TimeoutPerFile);
+
                 var findings = await ReviewFileWithLlmAsync(file, relPath, targetPath,
                     staticFindings.Where(f => f.FilePath == relPath || f.FilePath == file).ToList(),
-                    ct);
+                    fileCts.Token);
 
                 foreach (var f in findings) llmFindings.Add(f);
 
@@ -330,6 +333,12 @@ public sealed class HarnessBrain
                     AvgConfidence = findings.Count > 0 ? findings.Average(f => f.Confidence) : 0,
                     AvgDuration = TimeSpan.Zero // tracked separately
                 });
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                _tree.MarkFailed(fileTask.Id);
+                _ledger.RecordTaskFailed(fileTask.Id, "timeout");
+                Progress?.Report($"  [{fileIndex}/{files.Count}] {relPath}: timeout after {_options.TimeoutPerFile.TotalSeconds:F0}s");
             }
             catch (Exception ex)
             {

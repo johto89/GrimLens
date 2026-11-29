@@ -18,8 +18,8 @@ public sealed class ScanOptions
     /// <summary>Maximum number of files to review concurrently. Default: 4.</summary>
     public int MaxConcurrency { get; init; } = 4;
 
-    /// <summary>Timeout for reviewing a single file. Default: 5 minutes.</summary>
-    public TimeSpan TimeoutPerFile { get; init; } = TimeSpan.FromMinutes(5);
+    /// <summary>Timeout for reviewing a single file. Default: 3 minutes.</summary>
+    public TimeSpan TimeoutPerFile { get; init; } = TimeSpan.FromMinutes(3);
 
     /// <summary>Glob patterns for files to include. Empty means include all allowed types.</summary>
     public List<string> IncludePatterns { get; init; } = [];
