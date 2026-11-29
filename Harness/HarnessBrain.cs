@@ -334,6 +334,7 @@ public sealed class HarnessBrain
         // Tool-use loop (same pattern as existing ScanAgent but with harness integration)
         var toolDefs = ToolDefinitions.GetScanTools();
         var collector = new CommentCollector();
+        var executor = new ToolExecutor(rootPath, relPath, collector);
         int maxRounds = 15;
 
         for (int round = 0; round < maxRounds; round++)
@@ -348,10 +349,10 @@ public sealed class HarnessBrain
 
             foreach (var call in response.ToolCalls)
             {
-                var toolResult = ToolExecutor.Execute(call.Function.Name, call.Function.Arguments, rootPath, collector);
+                var toolResult = executor.Execute(call);
                 messages.Add(new ChatMessage { Role = "tool", ToolCallId = call.Id, Content = toolResult });
 
-                if (call.Function.Name == "task_done") goto DoneReview;
+                if (executor.IsTaskComplete) goto DoneReview;
             }
         }
         DoneReview:
