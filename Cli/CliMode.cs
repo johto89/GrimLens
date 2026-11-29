@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using OpenCodeReview.Harness;
 using OpenCodeReview.Harness.Models;
 using OpenCodeReview.Models;
@@ -16,15 +17,30 @@ namespace OpenCodeReview.Cli;
 /// </summary>
 public static class CliMode
 {
+    /// <summary>Maximum LLM tool-use rounds per file review. Default 3. Set via /loop.</summary>
+    private static int _maxLlmRounds = 3;
+
     public static async Task RunAsync(ModelProviderStore store, CancellationToken ct)
     {
         PrintBanner();
 
-        var provider = await SelectModelAsync(store, ct);
+        if (store.AvailableProviders.Count == 0)
+        {
+            Console.WriteLine("  No models available. Let's configure API keys.");
+            Console.WriteLine("  (Local providers like Ollama/LM Studio/OpenCode are auto-detected when running)");
+            Console.WriteLine();
+            await SetupApiKeysAsync(store, ct);
+        }
+
+        var provider = store.GetDefaultProvider();
         if (provider == null)
         {
-            Console.WriteLine("  No model selected. Exiting.");
+            Console.WriteLine("  No model available. Exiting.");
             return;
+        }
+        if (string.IsNullOrEmpty(store.LastSelectedProvider))
+        {
+            store.SetLastSelected(provider.Name);
         }
 
         Console.WriteLine();
@@ -32,6 +48,16 @@ public static class CliMode
         Console.Write("  Model: ");
         Console.ForegroundColor = ConsoleColor.Cyan;
         Console.WriteLine($"{provider.Name} ({provider.ModelId})");
+        Console.ResetColor();
+        Console.WriteLine();
+
+        Console.ForegroundColor = ConsoleColor.DarkGray;
+        Console.WriteLine("  Quick start:");
+        Console.WriteLine("    Type a prompt to chat.");
+        Console.WriteLine("    /models      list models (then /model <number>)");
+        Console.WriteLine("    /model       switch model");
+        Console.WriteLine("    /help        all commands");
+        Console.WriteLine("    /exit        leave the CLI");
         Console.ResetColor();
         Console.WriteLine();
 
@@ -350,140 +376,14 @@ public static class CliMode
             ChatMessage.System(AgentSystemPrompt)
         };
 
-        Console.ForegroundColor = ConsoleColor.DarkGray;
-        Console.WriteLine("  Chat with GrimLens in natural language. Type /help for commands.");
-        Console.WriteLine("  Example: \"scan the ./src directory for security issues\"");
-        Console.ResetColor();
-        Console.WriteLine();
+        // Async input queue so the user can keep typing while a scan runs.
+        var inputQueue = System.Threading.Channels.Channel.CreateUnbounded<string>();
+        var exitSignal = new TaskCompletionSource<bool>();
 
-        while (!ct.IsCancellationRequested)
+        async Task ProcessNaturalLanguageAsync(string queuedLine)
         {
-            Console.ForegroundColor = ConsoleColor.Cyan;
-            Console.Write("  GrimLens> ");
-            Console.ResetColor();
+            conversationHistory.Add(ChatMessage.User(queuedLine));
 
-            var line = Console.ReadLine()?.Trim();
-            if (string.IsNullOrEmpty(line)) continue;
-
-            // ── Slash commands (start with /) ──
-            if (line.StartsWith('/'))
-            {
-                var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                var cmd = tokens[0].ToLowerInvariant();
-
-                switch (cmd)
-                {
-                    case "/model" when tokens.Length > 1:
-                        // /model <number> — switch by global index (matches /models numbering)
-                        if (int.TryParse(tokens[1], out var modelIdx))
-                        {
-                            var orderedModels = GetOrderedProviderList(store);
-                            if (modelIdx >= 1 && modelIdx <= orderedModels.Count)
-                            {
-                                provider = orderedModels[modelIdx - 1];
-                                store.SetLastSelected(provider.Name);
-                                Console.ForegroundColor = ConsoleColor.Green;
-                                Console.WriteLine($"  ✓ Switched to: {provider.Name} ({provider.ModelId})");
-                                Console.ResetColor();
-                            }
-                            else
-                            {
-                                Console.ForegroundColor = ConsoleColor.Yellow;
-                                Console.WriteLine($"  Invalid index. Use /models to see providers (1-{orderedModels.Count}).");
-                                Console.ResetColor();
-                            }
-                        }
-                        else
-                        {
-                            // /model <name> — switch by name (fuzzy match)
-                            var searchTerm = string.Join(' ', tokens.Skip(1));
-                            var match = store.AllProviders.FirstOrDefault(p =>
-                                p.Name.Contains(searchTerm, StringComparison.OrdinalIgnoreCase) ||
-                                p.ModelId.Contains(searchTerm, StringComparison.OrdinalIgnoreCase));
-                            if (match != null)
-                            {
-                                provider = match;
-                                store.SetLastSelected(provider.Name);
-                                Console.ForegroundColor = ConsoleColor.Green;
-                                Console.WriteLine($"  ✓ Switched to: {provider.Name} ({provider.ModelId})");
-                                Console.ResetColor();
-                            }
-                            else
-                            {
-                                Console.ForegroundColor = ConsoleColor.Yellow;
-                                Console.WriteLine($"  Model not found: {searchTerm}. Use /models to see all.");
-                                Console.ResetColor();
-                            }
-                        }
-                        break;
-
-                    case "/model":
-                        var newProvider = await SelectModelAsync(store, ct);
-                        if (newProvider != null)
-                        {
-                            provider = newProvider;
-                            Console.ForegroundColor = ConsoleColor.Green;
-                            Console.WriteLine($"  ✓ Switched to: {provider.Name} ({provider.ModelId})");
-                            Console.ResetColor();
-                        }
-                        break;
-
-                    case "/models":
-                        await HandleModelsCommand(store, chatClient, ct);
-                        break;
-
-                    case "/models-refresh" or "/refresh":
-                        Console.ForegroundColor = ConsoleColor.DarkGray;
-                        Console.WriteLine("  Refreshing provider status...");
-                        Console.ResetColor();
-                        await HandleModelsCommand(store, chatClient, ct);
-                        break;
-
-                    case "/apikey" when tokens.Length > 1:
-                        // /apikey <group> — set key for specific group
-                        var targetGroup = string.Join(' ', tokens.Skip(1)).Trim().ToLowerInvariant();
-                        await SetupApiKeyForGroupAsync(store, targetGroup, ct);
-                        break;
-                    case "/apikey":
-                        // /apikey — show all groups and their key status, then prompt
-                        await ShowApiKeyStatusAsync(store, ct);
-                        break;
-
-                    case "/serve":
-                        await HandleServeCommand(chatClient, provider, tokens, ct);
-                        break;
-
-                    case "/clear":
-                        conversationHistory.Clear();
-                        conversationHistory.Add(ChatMessage.System(AgentSystemPrompt));
-                        Console.ForegroundColor = ConsoleColor.Green;
-                        Console.WriteLine("  ✓ Conversation cleared.");
-                        Console.ResetColor();
-                        break;
-
-                    case "/help":
-                        PrintAgentHelp();
-                        break;
-
-                    case "/exit" or "/quit" or "/q":
-                        Console.WriteLine("  Goodbye!");
-                        return;
-
-                    default:
-                        Console.ForegroundColor = ConsoleColor.Yellow;
-                        Console.WriteLine($"  Unknown command: {cmd}. Type /help for usage.");
-                        Console.ResetColor();
-                        break;
-                }
-
-                Console.WriteLine();
-                continue;
-            }
-
-            // ── Natural language → send to LLM agent ──
-            conversationHistory.Add(ChatMessage.User(line));
-
-            // Keep conversation history manageable (last 20 exchanges + system)
             if (conversationHistory.Count > 41)
             {
                 var system = conversationHistory[0];
@@ -492,37 +392,38 @@ public static class CliMode
 
             try
             {
-                Console.ForegroundColor = ConsoleColor.DarkGray;
-                Console.Write("  ⏳ ");
-                Console.ResetColor();
+                var responseTask = chatClient.CompleteAsync(conversationHistory, provider, cancellationToken: ct);
+                var spinnerFrames = new[] { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
+                int spinnerIndex = 0;
+                while (!responseTask.IsCompleted)
+                {
+                    Console.Write($"\r  {spinnerFrames[spinnerIndex % spinnerFrames.Length]} ");
+                    spinnerIndex++;
+                    try { await Task.Delay(80, ct); }
+                    catch (OperationCanceledException) { break; }
+                }
+                Console.Write("\r     \r");
 
-                var response = await chatClient.CompleteAsync(conversationHistory, provider, cancellationToken: ct);
+                var response = await responseTask;
                 var content = response.Content?.Trim() ?? "";
-
                 conversationHistory.Add(ChatMessage.Assistant(content));
 
-                // Extract and handle grimlens-action blocks
                 var (displayText, action) = ExtractAgentAction(content);
 
-                // Print agent response
                 Console.WriteLine();
                 if (!string.IsNullOrEmpty(displayText))
                 {
                     Console.ForegroundColor = ConsoleColor.White;
                     foreach (var responseLine in displayText.Split('\n'))
-                    {
                         Console.WriteLine($"  {responseLine}");
-                    }
                     Console.ResetColor();
                 }
 
-                // Execute scan if agent requested it
                 if (action != null)
                 {
                     Console.WriteLine();
                     await ExecuteAgentAction(chatClient, provider, action, ct);
                 }
-
                 Console.WriteLine();
             }
             catch (OperationCanceledException)
@@ -534,16 +435,178 @@ public static class CliMode
                 Console.ForegroundColor = ConsoleColor.Red;
                 Console.WriteLine($"  Error: {ex.Message}");
                 Console.ResetColor();
-
-                // Remove failed user message from history
-                if (conversationHistory.Count > 1 &&
-                    conversationHistory[^1].Role == "user")
-                {
+                if (conversationHistory.Count > 1 && conversationHistory[^1].Role == "user")
                     conversationHistory.RemoveAt(conversationHistory.Count - 1);
-                }
                 Console.WriteLine();
             }
         }
+
+        // Worker: processes queued input (slash commands + prompts) sequentially.
+        var worker = Task.Run(async () =>
+        {
+            await foreach (var queued in inputQueue.Reader.ReadAllAsync(ct))
+            {
+                var trimmed = queued.Trim();
+                if (string.IsNullOrEmpty(trimmed)) continue;
+
+                if (trimmed.StartsWith('/'))
+                {
+                    var tokens = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    var cmd = tokens[0].ToLowerInvariant();
+                    switch (cmd)
+                    {
+                        case "/model" when tokens.Length > 1:
+                            if (int.TryParse(tokens[1], out var modelIdx))
+                            {
+                                var orderedModels = GetOrderedProviderList(store);
+                                if (modelIdx >= 1 && modelIdx <= orderedModels.Count)
+                                {
+                                    provider = orderedModels[modelIdx - 1];
+                                    store.SetLastSelected(provider.Name);
+                                    Console.ForegroundColor = ConsoleColor.Green;
+                                    Console.WriteLine($"  ✓ Switched to: {provider.Name} ({provider.ModelId})");
+                                    Console.ResetColor();
+                                }
+                                else
+                                {
+                                    Console.ForegroundColor = ConsoleColor.Yellow;
+                                    Console.WriteLine($"  Invalid index. Use /models to see providers (1-{orderedModels.Count}).");
+                                    Console.ResetColor();
+                                }
+                            }
+                            else
+                            {
+                                var searchTerm = string.Join(' ', tokens.Skip(1));
+                                var match = store.AllProviders.FirstOrDefault(p =>
+                                    p.Name.Contains(searchTerm, StringComparison.OrdinalIgnoreCase) ||
+                                    p.ModelId.Contains(searchTerm, StringComparison.OrdinalIgnoreCase));
+                                if (match != null)
+                                {
+                                    provider = match;
+                                    store.SetLastSelected(provider.Name);
+                                    Console.ForegroundColor = ConsoleColor.Green;
+                                    Console.WriteLine($"  ✓ Switched to: {provider.Name} ({provider.ModelId})");
+                                    Console.ResetColor();
+                                }
+                                else
+                                {
+                                    Console.ForegroundColor = ConsoleColor.Yellow;
+                                    Console.WriteLine($"  Model not found: {searchTerm}. Use /models to see all.");
+                                    Console.ResetColor();
+                                }
+                            }
+                            break;
+                        case "/model":
+                            var newProvider = await SelectModelAsync(store, ct);
+                            if (newProvider != null)
+                            {
+                                provider = newProvider;
+                                Console.ForegroundColor = ConsoleColor.Green;
+                                Console.WriteLine($"  ✓ Switched to: {provider.Name} ({provider.ModelId})");
+                                Console.ResetColor();
+                            }
+                            break;
+                        case "/models":
+                            await HandleModelsCommand(store, chatClient, ct);
+                            break;
+                        case "/models-refresh" or "/refresh":
+                            Console.ForegroundColor = ConsoleColor.DarkGray;
+                            Console.WriteLine("  Refreshing provider status...");
+                            Console.ResetColor();
+                            await HandleModelsCommand(store, chatClient, ct);
+                            break;
+                        case "/apikey" when tokens.Length > 1:
+                            var targetGroup = string.Join(' ', tokens.Skip(1)).Trim().ToLowerInvariant();
+                            await SetupApiKeyForGroupAsync(store, targetGroup, ct);
+                            break;
+                        case "/apikey":
+                            await ShowApiKeyStatusAsync(store, ct);
+                            break;
+                        case "/serve":
+                            await HandleServeCommand(chatClient, provider, tokens, ct);
+                            break;
+                        case "/clear":
+                            conversationHistory.Clear();
+                            conversationHistory.Add(ChatMessage.System(AgentSystemPrompt));
+                            Console.ForegroundColor = ConsoleColor.Green;
+                            Console.WriteLine("  ✓ Conversation cleared.");
+                            Console.ResetColor();
+                            break;
+                        case "/help":
+                            PrintAgentHelp();
+                            break;
+                        case "/loop" when tokens.Length > 1:
+                            if (int.TryParse(tokens[1], out var loopN) && loopN > 0)
+                            {
+                                _maxLlmRounds = loopN;
+                                Console.ForegroundColor = ConsoleColor.Green;
+                                Console.WriteLine($"  ✓ LLM loop set to {_maxLlmRounds} rounds per file.");
+                                Console.ResetColor();
+                            }
+                            else
+                            {
+                                Console.ForegroundColor = ConsoleColor.Yellow;
+                                Console.WriteLine("  Usage: /loop <positive number>");
+                                Console.ResetColor();
+                            }
+                            break;
+                        case "/loop":
+                            Console.WriteLine($"  Current LLM loop: {_maxLlmRounds} rounds per file.");
+                            break;
+                        case "/exit" or "/quit" or "/q":
+                            Console.WriteLine("  Goodbye!");
+                            try { inputQueue.Writer.Complete(); } catch (ChannelClosedException) { }
+                            return;
+                        default:
+                            Console.ForegroundColor = ConsoleColor.Yellow;
+                            Console.WriteLine($"  Unknown command: {cmd}. Type /help for usage.");
+                            Console.ResetColor();
+                            break;
+                    }
+                    Console.WriteLine();
+                }
+                else
+                {
+                    await ProcessNaturalLanguageAsync(trimmed);
+                }
+
+                Console.ForegroundColor = ConsoleColor.Cyan;
+                Console.Write("  GrimLens> ");
+                Console.ResetColor();
+            }
+        }, ct);
+
+        // Input reader: keeps accepting input while worker processes.
+        Console.ForegroundColor = ConsoleColor.Cyan;
+        Console.Write("  GrimLens> ");
+        Console.ResetColor();
+
+        var reader = Task.Run(async () =>
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                var input = Console.ReadLine();
+                if (input == null)
+                {
+                    try { inputQueue.Writer.Complete(); } catch (ChannelClosedException) { }
+                    return;
+                }
+                var trimmedInput = input.Trim();
+                if (string.IsNullOrEmpty(trimmedInput)) continue;
+                await inputQueue.Writer.WriteAsync(trimmedInput, ct);
+            }
+        }, ct);
+
+        try
+        {
+            await worker;
+        }
+        catch (OperationCanceledException)
+        {
+            // ignore
+        }
+        try { inputQueue.Writer.Complete(); } catch (ChannelClosedException) { }
+        try { await reader; } catch (OperationCanceledException) { }
     }
 
     // ── Agent Action Parsing ────────────────────────────────────────────
@@ -586,7 +649,10 @@ public static class CliMode
         AgentAction action,
         CancellationToken ct)
     {
-        if (!string.Equals(action.Action, "scan", StringComparison.OrdinalIgnoreCase))
+        // Accept "review"/"analyze" as aliases for "scan"
+        if (!string.Equals(action.Action, "scan", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(action.Action, "review", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(action.Action, "analyze", StringComparison.OrdinalIgnoreCase))
         {
             Console.ForegroundColor = ConsoleColor.Yellow;
             Console.WriteLine($"  Unknown action: {action.Action}");
@@ -627,34 +693,11 @@ public static class CliMode
             ScannerOnly = opts.ScannerOnly,
             OutputDirectory = "grimlens-output",
             SkipNvdUpdate = true,
-            Verbose = opts.Verbose
+            Verbose = opts.Verbose,
+            MaxLlmRounds = _maxLlmRounds
         };
 
-        // Print scan config
-        Console.ForegroundColor = ConsoleColor.DarkMagenta;
-        Console.WriteLine("  ┌─────────────────────────────────────────────┐");
-        Console.WriteLine("  │  GrimLens Scan Triggered by Agent           │");
-        Console.WriteLine("  └─────────────────────────────────────────────┘");
-        Console.ResetColor();
-        Console.WriteLine($"  Target   : {fullPath}");
-        Console.Write("  Pipeline : ");
-
-        switch (pipeline)
-        {
-            case "scanner":
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine("Scanner (Deterministic + Agent Verify)");
-                break;
-            case "legacy":
-                Console.ForegroundColor = ConsoleColor.DarkGray;
-                Console.WriteLine("Legacy (LLM-only)");
-                break;
-            default:
-                Console.ForegroundColor = ConsoleColor.Magenta;
-                Console.WriteLine("Harness (Graph + Semgrep + LLM)");
-                break;
-        }
-        Console.ResetColor();
+        Console.WriteLine($"  Scanning: {fullPath}");
         Console.WriteLine();
 
         // Build scan tokens for HandleScanCommand compatibility
@@ -729,6 +772,12 @@ public static class CliMode
         Console.Write("/clear");
         Console.ResetColor();
         Console.WriteLine("       clear conversation history           │");
+        Console.ForegroundColor = ConsoleColor.White;
+        Console.Write("  │  ");
+        Console.ForegroundColor = ConsoleColor.Cyan;
+        Console.Write("/loop <n>");
+        Console.ResetColor();
+        Console.WriteLine("  set LLM loop rounds per file (def 3) │");
         Console.ForegroundColor = ConsoleColor.White;
         Console.Write("  │  ");
         Console.ForegroundColor = ConsoleColor.Cyan;
@@ -852,7 +901,8 @@ public static class CliMode
             ScannerOnly = scannerOnly,
             OutputDirectory = outputDir,
             SkipNvdUpdate = skipNvdUpdate,
-            Verbose = verbose
+            Verbose = verbose,
+            MaxLlmRounds = _maxLlmRounds
         };
 
         // Print scan config

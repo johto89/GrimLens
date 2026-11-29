@@ -33,6 +33,92 @@ public sealed class ModelProviderStore
         ApplySettings();
     }
 
+    /// <summary>
+    /// Detects which local providers (Ollama, LM Studio, OpenCode, local GGUF) are
+    /// actually reachable and enables/disables them accordingly.
+    /// </summary>
+    public async Task DetectLocalProvidersAsync(CancellationToken ct = default)
+    {
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+
+        var ollamaAvailable = await TryGetAsync(http, "http://localhost:11434/v1/models", ct);
+        SetLocalAvailability(ProviderType.Ollama, ollamaAvailable);
+        if (ollamaAvailable)
+        {
+            await DiscoverOllamaModelsAsync(http, ct);
+        }
+
+        var lmStudioAvailable = await TryGetAsync(http, "http://localhost:1234/v1/models", ct);
+        SetLocalAvailability(ProviderType.LmStudio, lmStudioAvailable);
+
+        var openCodeAvailable = await TryGetAsync(http, "http://localhost:4096/global/health", ct);
+        SetLocalAvailability(ProviderType.OpenCode, openCodeAvailable);
+
+        // Scan for local .gguf models
+        ScanLocalModels();
+
+        SaveSettings();
+    }
+
+    private static async Task<bool> TryGetAsync(HttpClient http, string url, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await http.GetAsync(url, ct);
+            return response.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private async Task DiscoverOllamaModelsAsync(HttpClient http, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await http.GetAsync("http://localhost:11434/v1/models", ct);
+            if (!response.IsSuccessStatusCode) return;
+            var json = await response.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("data", out var data)) return;
+            foreach (var item in data.EnumerateArray())
+            {
+                var id = item.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
+                if (string.IsNullOrWhiteSpace(id)) continue;
+
+                var name = $"ollama/{id}";
+                if (_providers.Any(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
+                _providers.Add(new ModelProviderConfig
+                {
+                    Name = name,
+                    Type = ProviderType.Ollama,
+                    BaseUrl = "http://localhost:11434",
+                    ModelId = id,
+                    Group = "ollama",
+                    Enabled = true,
+                    Temperature = 0.2,
+                    MaxTokens = 4096
+                });
+            }
+        }
+        catch
+        {
+            // ignore discovery failures
+        }
+    }
+
+    private void SetLocalAvailability(ProviderType type, bool available)
+    {
+        foreach (var p in _providers.Where(p => p.Type == type))
+        {
+            p.Enabled = available;
+            _settings.Enabled[p.Name] = available;
+        }
+    }
+
     /// <summary>All known providers (enabled and disabled).</summary>
     public IReadOnlyList<ModelProviderConfig> AllProviders => _providers;
 
@@ -77,13 +163,13 @@ public sealed class ModelProviderStore
             p.Type == ProviderType.OpenCode && p.ModelId.Contains("free", StringComparison.OrdinalIgnoreCase));
         if (openCodeFree != null) return openCodeFree;
 
-        // 2. LM Studio
-        var lmStudio = available.FirstOrDefault(p => p.Type == ProviderType.LmStudio);
-        if (lmStudio != null) return lmStudio;
-
-        // 3. Ollama
+        // 2. Ollama
         var ollama = available.FirstOrDefault(p => p.Type == ProviderType.Ollama);
         if (ollama != null) return ollama;
+
+        // 3. LM Studio
+        var lmStudio = available.FirstOrDefault(p => p.Type == ProviderType.LmStudio);
+        if (lmStudio != null) return lmStudio;
 
         // 4. Provider with API key
         var keyed = available.FirstOrDefault(p => !string.IsNullOrEmpty(p.ApiKey));
@@ -181,7 +267,7 @@ public sealed class ModelProviderStore
             foreach (var ggufFile in Directory.GetFiles(dir, "*.gguf"))
             {
                 var fileName = Path.GetFileNameWithoutExtension(ggufFile);
-                var providerName = $"local/{fileName}";
+                var providerName = $"llamasharp/{fileName}";
 
                 // Skip if already registered
                 if (_providers.Any(p => p.Name.Equals(providerName, StringComparison.OrdinalIgnoreCase)))
@@ -197,7 +283,8 @@ public sealed class ModelProviderStore
                     Group = "local-gguf",
                     Enabled = true,
                     Temperature = 0.2,
-                    MaxTokens = 4096
+                    MaxTokens = 2048,
+                    ContextSize = 8192
                 };
 
                 _providers.Add(provider);
@@ -314,10 +401,6 @@ public sealed class ModelProviderStore
                     BaseUrl = "http://localhost:1234/v1", ModelId = "auto",
                     Group = "lmstudio", Enabled = false, Temperature = 0.2, MaxTokens = 4096 },
 
-            // ── Ollama (local — BaseUrl has NO /v1) ─────────────────────
-            new() { Name = "ollama", Type = ProviderType.Ollama,
-                    BaseUrl = "http://localhost:11434", ModelId = "qwen2.5:0.5b",
-                    Group = "ollama", Enabled = false, Temperature = 0.2, MaxTokens = 4096 },
 
             // ── OpenAI ──────────────────────────────────────────────────
             new() { Name = "gpt-4o-mini", Type = ProviderType.OpenAi, BaseUrl = "https://api.openai.com/v1",
@@ -354,52 +437,52 @@ public sealed class ModelProviderStore
 
             // ── OpenCode Go (16 models — requires opencode CLI auth) ────
             new() { Name = "opencode-go/beam", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "beam-free",
+                    BaseUrl = "http://localhost:4096", ModelId = "beam-free",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode-go/claude-haiku", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "claude-haiku-5-5",
+                    BaseUrl = "http://localhost:4096", ModelId = "claude-haiku-5-5",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode-go/deepseek-v4-pro", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "deepseek-v4-pro",
+                    BaseUrl = "http://localhost:4096", ModelId = "deepseek-v4-pro",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode-go/deepseek-v4.1-flash", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "deepseek-v4.1-flash",
+                    BaseUrl = "http://localhost:4096", ModelId = "deepseek-v4.1-flash",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode-go/glm-5.3", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "glm-5.3",
+                    BaseUrl = "http://localhost:4096", ModelId = "glm-5.3",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode-go/glm-5.3-flash", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "glm-5.3-flash",
+                    BaseUrl = "http://localhost:4096", ModelId = "glm-5.3-flash",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode-go/gpt-6-luna", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "gpt-6-luna",
+                    BaseUrl = "http://localhost:4096", ModelId = "gpt-6-luna",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode-go/grok-4.7", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "grok-4.7",
+                    BaseUrl = "http://localhost:4096", ModelId = "grok-4.7",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode-go/iceman-free", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "iceman-contributor-free",
+                    BaseUrl = "http://localhost:4096", ModelId = "iceman-contributor-free",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode-go/kimi-k2.7-code", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "kimi-k2.7-code",
+                    BaseUrl = "http://localhost:4096", ModelId = "kimi-k2.7-code",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode-go/kimi-k3", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "kimi-k3",
+                    BaseUrl = "http://localhost:4096", ModelId = "kimi-k3",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode-go/longcat-2.0", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "longcat-2.0",
+                    BaseUrl = "http://localhost:4096", ModelId = "longcat-2.0",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode-go/mimo-v2.6-flash", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "mimo-v2.6-flash",
+                    BaseUrl = "http://localhost:4096", ModelId = "mimo-v2.6-flash",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode-go/minimax-m3.1-flash", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "minimax-m3.1-flash",
+                    BaseUrl = "http://localhost:4096", ModelId = "minimax-m3.1-flash",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode-go/qwen3.8-flash", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "qwen3.8-flash",
+                    BaseUrl = "http://localhost:4096", ModelId = "qwen3.8-flash",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode-go/step-5-preview", Type = ProviderType.OpenCode,
-                    BaseUrl = "https://opencode.ai/inference/go/openai/v1", ModelId = "step-5-preview",
+                    BaseUrl = "http://localhost:4096", ModelId = "step-5-preview",
                     Group = "opencode-go", Enabled = false, Temperature = 0.2, MaxTokens = 8192 },
 
             // ── OpenRouter (Free) ───────────────────────────────────────

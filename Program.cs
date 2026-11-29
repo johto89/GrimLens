@@ -10,6 +10,10 @@ internal static class Program
 {
     static async Task<int> Main(string[] args)
     {
+        // Ensure Vietnamese/Unicode text renders correctly in the console
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
+        Console.InputEncoding = System.Text.Encoding.UTF8;
+
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) =>
         {
@@ -18,6 +22,9 @@ internal static class Program
         };
 
         var store = new ModelProviderStore();
+
+        // Detect which local providers are actually reachable
+        await store.DetectLocalProvidersAsync(cts.Token);
 
         // Apply stored OAuth tokens to Codex/Copilot providers
         {

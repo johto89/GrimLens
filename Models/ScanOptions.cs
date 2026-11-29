@@ -61,4 +61,7 @@ public sealed class ScanOptions
 
     /// <summary>Verbose scanner output to stderr. Default: false.</summary>
     public bool Verbose { get; init; } = false;
+
+    /// <summary>Maximum LLM tool-use rounds per file review. Default: 3.</summary>
+    public int MaxLlmRounds { get; init; } = 3;
 }

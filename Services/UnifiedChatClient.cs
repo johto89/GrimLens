@@ -22,6 +22,7 @@ namespace OpenCodeReview.Services;
 public sealed class UnifiedChatClient : IChatClient, IDisposable
 {
     private readonly HttpClient _httpClient;
+    private readonly LocalLlamaService _localLlama = new();
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -45,8 +46,8 @@ public sealed class UnifiedChatClient : IChatClient, IDisposable
         return provider.Type switch
         {
             ProviderType.Anthropic => await AnthropicCompleteAsync(messages, provider, tools, cancellationToken),
-            ProviderType.LlamaSharp => throw new NotSupportedException(
-                "LlamaSharp provider requires LlamaSharpClient, not UnifiedChatClient."),
+            ProviderType.LlamaSharp => await LlamaSharpCompleteAsync(messages, provider, cancellationToken),
+            ProviderType.OpenCode => await OpenCodeCompleteAsync(messages, provider, cancellationToken),
             // All other types use OpenAI-compatible protocol
             _ => await OpenAiCompleteAsync(messages, provider, tools, cancellationToken)
         };
@@ -569,8 +570,217 @@ public sealed class UnifiedChatClient : IChatClient, IDisposable
         return result;
     }
 
+    // ─── OpenCode local server API ───────────────────────────────────────
+    // OpenCode exposes a dedicated session-based API (NOT OpenAI-compatible).
+    // Flow: POST /session → create session → POST /session/{id}/message → parse parts.
+    // Ported from RedTeamAgents' ChatClient.OpenCodeAsync.
+
+    private async Task<ChatResponse> OpenCodeCompleteAsync(
+        List<ChatMessage> messages,
+        ModelProviderConfig provider,
+        CancellationToken ct)
+    {
+        var baseUrl = provider.BaseUrl.TrimEnd('/');
+
+        var sessionId = await CreateOpenCodeSessionAsync(baseUrl, provider, ct);
+
+        // Separate system prompt from conversation
+        var systemPrompt = string.Join("\n\n", messages
+            .Where(m => m.Role == "system")
+            .Select(m => m.Content));
+
+        // Merge conversation messages into a single prompt
+        var sb = new StringBuilder();
+        foreach (var m in messages.Where(m => m.Role != "system"))
+        {
+            var label = m.Role == "assistant" ? "Assistant" : "User";
+            sb.AppendLine($"[{label}]");
+            sb.AppendLine(m.Content);
+            sb.AppendLine();
+        }
+        if (sb.Length == 0)
+        {
+            sb.AppendLine("Hi");
+        }
+
+        var (providerId, modelId) = SplitOpenCodeModelId(provider);
+
+        var messageBody = new Dictionary<string, object?>
+        {
+            ["system"] = string.IsNullOrEmpty(systemPrompt) ? null : systemPrompt,
+            ["model"] = new { providerID = providerId, modelID = modelId },
+            ["parts"] = new[] { new { type = "text", text = sb.ToString() } }
+        };
+
+        string msgJson;
+        using (var msgResponse = await PostOpenCodeJsonAsync(
+            $"{baseUrl}/session/{sessionId}/message", messageBody, provider, ct))
+        {
+            msgJson = await msgResponse.Content.ReadAsStringAsync(ct);
+            if (!msgResponse.IsSuccessStatusCode)
+            {
+                // Retry once with a fresh session on 404/410
+                if ((int)msgResponse.StatusCode is 404 or 410)
+                {
+                    sessionId = await CreateOpenCodeSessionAsync(baseUrl, provider, ct);
+                    using var retryResponse = await PostOpenCodeJsonAsync(
+                        $"{baseUrl}/session/{sessionId}/message", messageBody, provider, ct);
+                    msgJson = await retryResponse.Content.ReadAsStringAsync(ct);
+                    if (!retryResponse.IsSuccessStatusCode)
+                    {
+                        throw new HttpRequestException(
+                            $"OpenCode API returned {(int)retryResponse.StatusCode}: {Truncate(msgJson)}");
+                    }
+                }
+                else
+                {
+                    throw new HttpRequestException(
+                        $"OpenCode API returned {(int)msgResponse.StatusCode}: {Truncate(msgJson)}");
+                }
+            }
+        }
+
+        var content = ParseOpenCodeResponse(msgJson);
+        return new ChatResponse
+        {
+            Content = content,
+            FinishReason = "stop"
+        };
+    }
+
+    private async Task<string> CreateOpenCodeSessionAsync(
+        string baseUrl, ModelProviderConfig provider, CancellationToken ct)
+    {
+        using var response = await PostOpenCodeJsonAsync(
+            $"{baseUrl}/session", new { }, provider, ct);
+        var json = await response.Content.ReadAsStringAsync(ct);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException(
+                $"OpenCode create session failed: {(int)response.StatusCode}. " +
+                "Make sure the OpenCode server is running (opencode serve --port <port>). " +
+                Truncate(json));
+        }
+
+        using var doc = JsonDocument.Parse(json);
+        string sessionId = string.Empty;
+        if (doc.RootElement.TryGetProperty("id", out var idProp))
+        {
+            sessionId = idProp.GetString() ?? string.Empty;
+        }
+        else if (doc.RootElement.TryGetProperty("session", out var sessionProp)
+                 && sessionProp.TryGetProperty("id", out var innerIdProp))
+        {
+            sessionId = innerIdProp.GetString() ?? string.Empty;
+        }
+
+        if (string.IsNullOrEmpty(sessionId))
+        {
+            throw new InvalidOperationException(
+                $"OpenCode session response has no 'id' field: {Truncate(json)}");
+        }
+
+        return sessionId;
+    }
+
+    private async Task<HttpResponseMessage> PostOpenCodeJsonAsync(
+        string url, object body, ModelProviderConfig provider, CancellationToken ct)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(body, JsonOpts),
+                Encoding.UTF8,
+                "application/json")
+        };
+
+        if (!string.IsNullOrEmpty(provider.ApiKey))
+        {
+            var credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($":{provider.ApiKey}"));
+            request.Headers.Authorization = new AuthenticationHeaderValue("Basic", credentials);
+        }
+
+        return await _httpClient.SendAsync(request, ct);
+    }
+
+    private static (string ProviderId, string ModelId) SplitOpenCodeModelId(ModelProviderConfig provider)
+    {
+        var raw = (provider.ModelId ?? string.Empty).Trim();
+        if (raw.Length == 0)
+            throw new InvalidOperationException(
+                $"Provider '{provider.Name}' has no ModelId. Example: opencode/beam-free");
+
+        var slash = raw.IndexOf('/');
+        if (slash <= 0 || slash == raw.Length - 1)
+            return ("opencode", raw);
+
+        return (raw[..slash], raw[(slash + 1)..]);
+    }
+
+    private static string ParseOpenCodeResponse(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+
+            JsonElement partsElement = default;
+            bool found = false;
+
+            if (root.TryGetProperty("parts", out partsElement))
+                found = true;
+            else if (root.TryGetProperty("result", out var resultProp)
+                     && resultProp.TryGetProperty("parts", out partsElement))
+                found = true;
+            else if (root.TryGetProperty("message", out var msgProp)
+                     && msgProp.TryGetProperty("parts", out partsElement))
+                found = true;
+
+            if (found && partsElement.ValueKind == JsonValueKind.Array)
+            {
+                var sb = new StringBuilder();
+                foreach (var part in partsElement.EnumerateArray())
+                {
+                    if (part.TryGetProperty("type", out var typeProp)
+                        && typeProp.GetString() == "text"
+                        && part.TryGetProperty("text", out var textVal))
+                    {
+                        sb.Append(textVal.GetString());
+                    }
+                }
+                if (sb.Length > 0) return sb.ToString();
+            }
+
+            if (root.TryGetProperty("text", out var textProp))
+                return textProp.GetString() ?? string.Empty;
+        }
+        catch (JsonException)
+        {
+            // Fall through to raw return
+        }
+
+        return json.Length > 2000 ? json[..2000] + "..." : json;
+    }
+
+    private static string Truncate(string value)
+        => value.Length > 500 ? value[..500] + "..." : value;
+
+    private async Task<ChatResponse> LlamaSharpCompleteAsync(
+        List<ChatMessage> messages,
+        ModelProviderConfig provider,
+        CancellationToken ct)
+    {
+        var systemPrompt = string.Join("\n\n", messages
+            .Where(m => m.Role == "system")
+            .Select(m => m.Content));
+        var text = await _localLlama.CompleteAsync(systemPrompt, messages, provider, ct);
+        return new ChatResponse { Content = text, FinishReason = "stop" };
+    }
+
     public void Dispose()
     {
         _httpClient.Dispose();
+        _localLlama.Dispose();
     }
 }

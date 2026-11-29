@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <RootNamespace>OpenCodeReview</RootNamespace>
     <AssemblyName>grimlens</AssemblyName>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -11,9 +11,34 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="LLamaSharp" Version="0.24.0" />
+    <PackageReference Include="LLamaSharp.Backend.Cpu" Version="0.24.0" GeneratePathProperty="true" ExcludeAssets="native" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <LlamaCppRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</LlamaCppRid>
+    <LlamaCppRid Condition="'$(LlamaCppRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</LlamaCppRid>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(PkgLLamaSharp_Backend_Cpu)' != '' and '$(LlamaCppRid)' != ''">
+    <None Include="$(PkgLLamaSharp_Backend_Cpu)\runtimes\$(LlamaCppRid)\native\**\*" Link="runtimes\$(LlamaCppRid)\native\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="Config\Templates\scan_template.json" />
     <EmbeddedResource Include="Config\Rules\RuleDocs\*.md" />
     <EmbeddedResource Include="Scanner\patterns.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="download-deephat-model.bat" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="download-deephat-model.sh" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="local\**\*.gguf" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="models\**\*.gguf" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="skills\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

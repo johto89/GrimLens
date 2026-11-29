@@ -335,7 +335,7 @@ public sealed class HarnessBrain
         var toolDefs = ToolDefinitions.GetScanTools();
         var collector = new CommentCollector();
         var executor = new ToolExecutor(rootPath, relPath, collector);
-        int maxRounds = 15;
+        int maxRounds = _options.MaxLlmRounds > 0 ? _options.MaxLlmRounds : 3;
 
         for (int round = 0; round < maxRounds; round++)
         {

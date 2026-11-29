@@ -72,6 +72,14 @@ public sealed class ModelProviderConfig
     [JsonPropertyName("maxTokens")]
     public int MaxTokens { get; set; } = 4096;
 
+    /// <summary>Context window size for local GGUF models. Default 8192.</summary>
+    [JsonPropertyName("contextSize")]
+    public int ContextSize { get; set; } = 8192;
+
+    /// <summary>GPU layers to offload for local GGUF models. Default 0 (CPU).</summary>
+    [JsonPropertyName("gpuLayers")]
+    public int GpuLayers { get; set; } = 0;
+
     /// <summary>Group identifier for API key sharing (e.g. "openai", "anthropic").</summary>
     [JsonPropertyName("group")]
     public string Group { get; set; } = string.Empty;
