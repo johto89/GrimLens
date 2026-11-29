@@ -8,6 +8,7 @@ using OpenCodeReview.Graph.CodeGraph;
 using OpenCodeReview.Graph.Algorithms;
 using OpenCodeReview.Graph.DataFlow;
 using OpenCodeReview.Tools.External;
+using OpenCodeReview.Scanner.Tools;
 using OpenCodeReview.Services;
 using OpenCodeReview.Models;
 using OpenCodeReview.Tools;
@@ -40,6 +41,8 @@ public sealed class HarnessBrain
     // External tools (nullable — may not be installed)
     private readonly SemgrepTool? _semgrep;
     private readonly CodeqlTool? _codeql;
+    private readonly RetireJsTool? _retireJs;
+    private readonly DependencyCheckTool? _dependencyCheck;
 
     // Graphiti adapter (nullable — optional persistent graph backend)
     private readonly GraphitiStore? _graphiti;
@@ -79,6 +82,8 @@ public sealed class HarnessBrain
         // Try to register external tools
         _semgrep = TryInitSemgrep();
         _codeql = TryInitCodeql();
+        _retireJs = TryInitRetireJs();
+        _dependencyCheck = TryInitDependencyCheck();
     }
 
     // ── Public API ──────────────────────────────────────────────────────
@@ -129,64 +134,84 @@ public sealed class HarnessBrain
         _tree.MarkCompleted(graphNode.Id);
         _ledger.RecordTaskComplete(graphNode.Id, result.GraphStats ?? "skipped");
 
-        // ── Phase 3: Static analysis (Semgrep + CodeQL) ─────────────────
+        // ── Phase 3: Static analysis (Semgrep + CodeQL + RetireJS + DependencyCheck) ──
         var staticNode = _tree.AddChild(root.Id, "Static analysis (SAST tools)", TaskPriority.High, "static");
         _ledger.RecordTaskStart(staticNode.Id);
 
         var staticFindings = new ConcurrentBag<TaskFinding>();
 
-        // Semgrep (fast, run on everything)
+        // Run all available static tools in parallel, then cross-check via LLM review.
+        var scanTasks = new List<Task<List<TaskFinding>>>();
+
         if (_semgrep != null && _surfaces.Get("semgrep")?.IsAvailable == true)
         {
-            var semgrepTask = _tree.AddChild(staticNode.Id, "Semgrep scan", TaskPriority.High, "semgrep");
-            _ledger.RecordTaskStart(semgrepTask.Id);
+            scanTasks.Add(_semgrep.ScanAsync(targetPath, ct: ct));
+        }
 
-            try
+        if (_retireJs != null && _retireJs.IsAvailable())
+        {
+            scanTasks.Add(Task.Run(async () =>
             {
-                var findings = await _semgrep.ScanAsync(targetPath, ct: ct);
-                foreach (var f in findings) staticFindings.Add(f);
-                result.SemgrepFindings = findings.Count;
+                var sf = await _retireJs.ScanAsync(targetPath, ct);
+                return sf.Select(f => new TaskFinding
+                {
+                    Id = Guid.NewGuid().ToString("N")[..12],
+                    FilePath = f.FilePath,
+                    LineNumber = f.LineNumber,
+                    Severity = f.Severity,
+                    Category = f.Title,
+                    Message = f.Description,
+                    DetectionMethod = "retirejs",
+                    Confidence = f.Confidence,
+                    SourceTool = "RetireJs"
+                }).ToList();
+            }, ct));
+        }
 
-                _tree.MarkCompleted(semgrepTask.Id, findings.Select(f => f).ToList());
-                _ledger.RecordTaskComplete(semgrepTask.Id, $"{findings.Count} findings");
-            }
-            catch (Exception ex)
+        if (_dependencyCheck != null && _dependencyCheck.IsAvailable())
+        {
+            scanTasks.Add(Task.Run(async () =>
             {
-                _tree.MarkFailed(semgrepTask.Id);
-                _ledger.RecordTaskFailed(semgrepTask.Id, ex.Message);
+                var sf = await _dependencyCheck.ScanAsync(targetPath, ct);
+                return sf.Select(f => new TaskFinding
+                {
+                    Id = Guid.NewGuid().ToString("N")[..12],
+                    FilePath = f.FilePath,
+                    LineNumber = f.LineNumber,
+                    Severity = f.Severity,
+                    Category = f.Title,
+                    Message = f.Description,
+                    DetectionMethod = "dependency-check",
+                    Confidence = f.Confidence,
+                    SourceTool = "DependencyCheck"
+                }).ToList();
+            }, ct));
+        }
+
+        if (_codeql != null && _surfaces.Get("codeql")?.IsAvailable == true && _options.UseCodeql)
+        {
+            var primaryLang = DetectPrimaryLanguage(files);
+            if (primaryLang != null)
+            {
+                scanTasks.Add(_codeql.ScanAsync(targetPath, primaryLang, ct: ct));
             }
         }
 
-        // CodeQL (deep, only on critical files or if specifically requested)
-        if (_codeql != null && _surfaces.Get("codeql")?.IsAvailable == true && _options.UseCodeql)
+        try
         {
-            var codeqlTask = _tree.AddChild(staticNode.Id, "CodeQL analysis", TaskPriority.Normal, "codeql");
-            _ledger.RecordTaskStart(codeqlTask.Id);
+            var results = await Task.WhenAll(scanTasks);
+            foreach (var r in results)
+                foreach (var f in r)
+                    staticFindings.Add(f);
 
-            try
-            {
-                // Detect primary language
-                var primaryLang = DetectPrimaryLanguage(files);
-                if (primaryLang != null)
-                {
-                    var findings = await _codeql.ScanAsync(targetPath, primaryLang, ct: ct);
-                    foreach (var f in findings) staticFindings.Add(f);
-                    result.CodeqlFindings = findings.Count;
-
-                    _tree.MarkCompleted(codeqlTask.Id, findings.Select(f => f).ToList());
-                    _ledger.RecordTaskComplete(codeqlTask.Id, $"{findings.Count} findings");
-                }
-                else
-                {
-                    _tree.MarkSkipped(codeqlTask.Id);
-                    _ledger.RecordTaskSkipped(codeqlTask.Id, "language not supported");
-                }
-            }
-            catch (Exception ex)
-            {
-                _tree.MarkFailed(codeqlTask.Id);
-                _ledger.RecordTaskFailed(codeqlTask.Id, ex.Message);
-            }
+            result.SemgrepFindings = staticFindings.Count(f =>
+                f.SourceTool.Equals("Semgrep", StringComparison.OrdinalIgnoreCase));
+            result.CodeqlFindings = staticFindings.Count(f =>
+                f.SourceTool.Equals("CodeQL", StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[static] {ex.Message}");
         }
 
         _tree.MarkCompleted(staticNode.Id);
@@ -571,6 +596,18 @@ public sealed class HarnessBrain
         _surfaces.Register(surface);
 
         return surface.IsAvailable ? tool : null;
+    }
+
+    private RetireJsTool? TryInitRetireJs()
+    {
+        var tool = new RetireJsTool();
+        return tool.IsAvailable() ? tool : null;
+    }
+
+    private DependencyCheckTool? TryInitDependencyCheck()
+    {
+        var tool = new DependencyCheckTool();
+        return tool.IsAvailable() ? tool : null;
     }
 }
 

@@ -351,7 +351,7 @@ public static class CliMode
         {"action":"scan","path":"<absolute_or_relative_path>","pipeline":"harness","options":{}}
         ```
 
-        Pipeline options: "harness" (default, Graph+Semgrep+LLM), "scanner" (deterministic+Agent verify), "legacy" (LLM-only)
+        Pipeline options: "harness" (default, Graph+Semgrep+CodeQL+RetireJS+DepCheck+LLM), "legacy" (LLM-only)
         Options: "codeql":true, "no_semgrep":true, "no_graph":true, "no_dataflow":true, "scanner_only":true, "verbose":true, "language":"csharp"
 
         ## Rules
@@ -689,8 +689,6 @@ public static class CliMode
             UseSemgrep = !opts.NoSemgrep,
             UseGraph = !opts.NoGraph,
             UseHarness = pipeline == "harness",
-            UseScanner = pipeline == "scanner",
-            ScannerOnly = opts.ScannerOnly,
             OutputDirectory = "grimlens-output",
             SkipNvdUpdate = true,
             Verbose = opts.Verbose,
@@ -707,8 +705,6 @@ public static class CliMode
         if (opts.NoGraph) tokenList.Add("--no-graph");
         if (opts.NoDataflow) tokenList.Add("--no-dataflow");
         if (opts.Verbose) tokenList.Add("--verbose");
-        if (opts.ScannerOnly) tokenList.Add("--scanner-only");
-        else if (pipeline == "scanner") tokenList.Add("--scanner");
         if (pipeline == "legacy") tokenList.Add("--legacy");
         if (!string.IsNullOrEmpty(opts.Language)) { tokenList.Add("--lang"); tokenList.Add(opts.Language); }
 
@@ -811,8 +807,6 @@ public static class CliMode
         bool noGraph = false;
         bool noDataflow = false;
         bool legacyMode = false;
-        bool scannerMode = false;
-        bool scannerOnly = false;
         bool skipNvdUpdate = true;
         bool verbose = false;
         int concurrency = 4;
@@ -838,13 +832,6 @@ public static class CliMode
                     break;
                 case "--legacy":
                     legacyMode = true;
-                    break;
-                case "--scanner":
-                    scannerMode = true;
-                    break;
-                case "--scanner-only":
-                    scannerMode = true;
-                    scannerOnly = true;
                     break;
                 case "--nvd-update":
                     skipNvdUpdate = false;
@@ -897,8 +884,6 @@ public static class CliMode
             UseSemgrep = !noSemgrep,
             UseGraph = !noGraph,
             UseHarness = !legacyMode,
-            UseScanner = scannerMode,
-            ScannerOnly = scannerOnly,
             OutputDirectory = outputDir,
             SkipNvdUpdate = skipNvdUpdate,
             Verbose = verbose,
@@ -910,21 +895,7 @@ public static class CliMode
         Console.ForegroundColor = ConsoleColor.White;
         Console.WriteLine($"  Target   : {fullPath}");
         Console.Write($"  Pipeline : ");
-        if (scannerMode)
-        {
-            Console.ForegroundColor = ConsoleColor.Red;
-            Console.Write("Scanner");
-            Console.ResetColor();
-
-            var tools = new List<string> { "Pattern", "Secrets", "RetireJs*", "DepCheck*", "Semgrep*" };
-            if (useCodeql) tools.Add("CodeQL");
-            if (!scannerOnly) tools.Add("Agent ✦");
-            // * = auto-detected at runtime
-
-            Console.Write($" ({string.Join(" + ", tools)})");
-            Console.WriteLine();
-        }
-        else if (legacyMode)
+        if (legacyMode)
         {
             Console.ForegroundColor = ConsoleColor.DarkGray;
             Console.WriteLine("Legacy (LLM-only)");
@@ -932,7 +903,7 @@ public static class CliMode
         else
         {
             Console.ForegroundColor = ConsoleColor.Magenta;
-            Console.Write("Harness2");
+            Console.Write("Harness");
             Console.ResetColor();
 
             var features = new List<string>();
@@ -940,6 +911,8 @@ public static class CliMode
             if (!noSemgrep) features.Add("Semgrep");
             if (useCodeql) features.Add("CodeQL");
             if (!noDataflow) features.Add("DataFlow");
+            features.Add("RetireJS");
+            features.Add("DepCheck");
             features.Add("LLM");
 
             Console.Write($" ({string.Join(" + ", features)})");
@@ -950,11 +923,7 @@ public static class CliMode
 
         try
         {
-            if (scannerMode)
-            {
-                await RunScannerPipeline(chatClient, provider, options, ct);
-            }
-            else if (legacyMode)
+            if (legacyMode)
             {
                 await RunLegacyScan(chatClient, provider, options, ct);
             }
