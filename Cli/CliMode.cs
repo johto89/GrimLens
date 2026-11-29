@@ -19,6 +19,7 @@ public static class CliMode
 {
     /// <summary>Maximum LLM tool-use rounds per file review. Default 3. Set via /loop.</summary>
     private static int _maxLlmRounds = 3;
+    private static bool _deepReview = false;
 
     private static CancellationTokenSource? _currentOperationCts;
     private static readonly object _consoleLock = new();
@@ -77,6 +78,8 @@ public static class CliMode
         Console.WriteLine("    Type a prompt to chat.");
         Console.WriteLine("    /models      list models (then /model <number>)");
         Console.WriteLine("    /model       switch model");
+        Console.WriteLine("    /loop <n>    set LLM loop rounds");
+        Console.WriteLine("    /deep        enable slow cross-check rounds 2-3");
         Console.WriteLine("    /help        all commands");
         Console.WriteLine("    /exit        leave the CLI");
         Console.ResetColor();
@@ -584,6 +587,12 @@ public static class CliMode
                         case "/loop":
                             Console.WriteLine($"  Current LLM loop: {_maxLlmRounds} rounds per file.");
                             break;
+                        case "/deep":
+                            _deepReview = !_deepReview;
+                            Console.ForegroundColor = _deepReview ? ConsoleColor.Green : ConsoleColor.DarkGray;
+                            Console.WriteLine($"  Deep review rounds 2-3: {(_deepReview ? "ON" : "OFF")}");
+                            Console.ResetColor();
+                            break;
                         case "/exit" or "/quit" or "/q":
                             Console.WriteLine("  Goodbye!");
                             try { inputQueue.Writer.Complete(); } catch (ChannelClosedException) { }
@@ -723,7 +732,8 @@ public static class CliMode
             OutputDirectory = "grimlens-output",
             SkipNvdUpdate = true,
             Verbose = opts.Verbose,
-            MaxLlmRounds = _maxLlmRounds
+            MaxLlmRounds = _maxLlmRounds,
+            DeepReview = _deepReview
         };
 
         Console.WriteLine($"  Scanning: {fullPath}");
@@ -805,6 +815,12 @@ public static class CliMode
         Console.Write("/loop <n>");
         Console.ResetColor();
         Console.WriteLine("  set LLM loop rounds per file (def 3) │");
+        Console.ForegroundColor = ConsoleColor.White;
+        Console.Write("  │  ");
+        Console.ForegroundColor = ConsoleColor.Cyan;
+        Console.Write("/deep");
+        Console.ResetColor();
+        Console.WriteLine("         enable slow cross-check rounds    │");
         Console.ForegroundColor = ConsoleColor.White;
         Console.Write("  │  ");
         Console.ForegroundColor = ConsoleColor.Cyan;
@@ -919,7 +935,8 @@ public static class CliMode
             OutputDirectory = outputDir,
             SkipNvdUpdate = skipNvdUpdate,
             Verbose = verbose,
-            MaxLlmRounds = _maxLlmRounds
+            MaxLlmRounds = _maxLlmRounds,
+            DeepReview = _deepReview
         };
 
         // Scan starts immediately; detailed config is shown in the final report.
@@ -1300,7 +1317,7 @@ public static class CliMode
     {
         var brain = new HarnessBrain(chatClient, provider, options)
         {
-            Progress = new Progress<string>(WriteProgress)
+            Progress = WriteProgress
         };
         var result = await brain.RunAsync(options.TargetPath, ct);
 

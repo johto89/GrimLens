@@ -77,6 +77,15 @@ public sealed class TaskFinding
 
     /// <summary>Source tool (semgrep/codeql/llm/pattern/dataflow).</summary>
     public string SourceTool { get; set; } = "";
+
+    /// <summary>Adversarial verdict: confirmed, false_positive, needs_review.</summary>
+    public string? AgentVerdict { get; set; }
+
+    /// <summary>Reasoning from final review round.</summary>
+    public string? AgentReasoning { get; set; }
+
+    /// <summary>Whether this finding went through final adversarial review.</summary>
+    public bool Reviewed { get; set; }
 }
 
 /// <summary>Token usage tracking per task.</summary>

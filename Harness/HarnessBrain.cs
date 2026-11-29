@@ -54,7 +54,7 @@ public sealed class HarnessBrain
     public bool DependencyCheckAvailable => _dependencyCheck != null;
 
     /// <summary>Optional progress sink used by CLI to show live tool completion.</summary>
-    public IProgress<string>? Progress { get; set; }
+    public Action<string>? Progress { get; set; }
 
     // Graphiti adapter (nullable — optional persistent graph backend)
     private readonly GraphitiStore? _graphiti;
@@ -161,12 +161,13 @@ public sealed class HarnessBrain
         var staticFindings = new ConcurrentBag<TaskFinding>();
 
         // Run all available static tools in parallel, then aggregate results.
+        Progress?.Invoke("Round 1/3: Independent detection (tools + initial LLM review)...");
         var activeTools = new List<string> { "Pattern" };
         if (SemgrepAvailable) activeTools.Add("Semgrep");
         if (CodeqlAvailable) activeTools.Add("CodeQL");
         if (RetireJsAvailable) activeTools.Add("RetireJS");
         if (DependencyCheckAvailable) activeTools.Add("DepCheck");
-        Progress?.Report($"  Static analysis: {activeTools.Count} flow(s) → {string.Join(", ", activeTools)}");
+        Progress?.Invoke($"  Static analysis: {activeTools.Count} flow(s) → {string.Join(", ", activeTools)}");
 
         var scanTasks = new List<Task<List<TaskFinding>>>();
 
@@ -315,10 +316,10 @@ public sealed class HarnessBrain
 
                 _tree.MarkCompleted(fileTask.Id, findings);
                 _ledger.RecordTaskComplete(fileTask.Id, $"{findings.Count} findings");
-                Progress?.Report($"  [file {fileIndex}/{files.Count}] {relPath}: {findings.Count} LLM finding(s)");
+                Progress?.Invoke($"  [file {fileIndex}/{files.Count}] {relPath}: {findings.Count} LLM finding(s)");
                 foreach (var f in findings.Take(5))
                 {
-                    Progress?.Report($"    {f.Severity,-8} {f.FilePath}:{f.LineNumber} [{f.Category}] {TruncateLine(f.Message)}");
+                    Progress?.Invoke($"    {f.Severity,-8} {f.FilePath}:{f.LineNumber} [{f.Category}] {TruncateLine(f.Message)}");
                 }
 
                 // Record experience
@@ -338,7 +339,7 @@ public sealed class HarnessBrain
             {
                 _tree.MarkFailed(fileTask.Id);
                 _ledger.RecordTaskFailed(fileTask.Id, "timeout");
-                Progress?.Report($"  [file {fileIndex}/{files.Count}] {relPath}: timeout after {_options.TimeoutPerFile.TotalSeconds:F0}s");
+                Progress?.Invoke($"  [file {fileIndex}/{files.Count}] {relPath}: timeout after {_options.TimeoutPerFile.TotalSeconds:F0}s");
             }
             catch (Exception ex)
             {
@@ -351,7 +352,7 @@ public sealed class HarnessBrain
         _ledger.RecordTaskComplete(llmNode.Id, $"{llmFindings.Count} LLM findings");
 
         // ── Phase 5: Deduplication ──────────────────────────────────────
-        Progress?.Report("  Deduplicating findings...");
+        Progress?.Invoke("  Deduplicating findings...");
         var dedupNode = _tree.AddChild(root.Id, "Deduplicate findings", TaskPriority.Normal, "dedup");
         _ledger.RecordTaskStart(dedupNode.Id);
 
@@ -363,14 +364,27 @@ public sealed class HarnessBrain
 
         _tree.MarkCompleted(dedupNode.Id);
         _ledger.RecordTaskComplete(dedupNode.Id, $"{allFindings.Count} → {deduplicated.Count} after dedup");
-        Progress?.Report($"  Findings after dedup: {deduplicated.Count}");
+        Progress?.Invoke($"  Findings after dedup: {deduplicated.Count}");
 
         // ── Phase 6: Summary ────────────────────────────────────────────
-        Progress?.Report("  Generating final summary (LLM)...");
         var summaryNode = _tree.AddChild(root.Id, "Generate summary", TaskPriority.Normal, "summary");
         _ledger.RecordTaskStart(summaryNode.Id);
 
-        result.Summary = await GenerateSummaryAsync(deduplicated, result, ct);
+        if (deduplicated.Count == 0)
+        {
+            Progress?.Invoke("  No findings — skipping final LLM summary.");
+            result.Summary = "";
+        }
+        else if (_options.DeepReview || _options.Verbose)
+        {
+            Progress?.Invoke("  Generating final summary (LLM)...");
+            result.Summary = await GenerateSummaryAsync(deduplicated, result, ct);
+        }
+        else
+        {
+            Progress?.Invoke("  Skipping slow final LLM summary (fast mode). Use /deep to enable cross-check rounds.");
+            result.Summary = "";
+        }
 
         _tree.MarkCompleted(summaryNode.Id);
         _ledger.RecordTaskComplete(summaryNode.Id, "done");
@@ -452,7 +466,7 @@ public sealed class HarnessBrain
             if (ct.IsCancellationRequested) break;
 
             if (_options.Verbose)
-                Progress?.Report($"    LLM round {round + 1}/{maxRounds}");
+                Progress?.Invoke($"    LLM round {round + 1}/{maxRounds}");
 
             var response = await _chatClient.CompleteAsync(messages, _provider, toolDefs, ct);
             messages.Add(new ChatMessage { Role = "assistant", Content = response.Content, ToolCalls = response.ToolCalls });
@@ -672,10 +686,10 @@ public sealed class HarnessBrain
         try
         {
             var findings = await scan();
-            Progress?.Report($"  {toolName}: {findings.Count} finding(s)");
+            Progress?.Invoke($"  {toolName}: {findings.Count} finding(s)");
             foreach (var f in findings.Take(5))
             {
-                Progress?.Report($"    {f.Severity,-8} {f.FilePath}:{f.LineNumber} [{f.Category}] {TruncateLine(f.Message)}");
+                Progress?.Invoke($"    {f.Severity,-8} {f.FilePath}:{f.LineNumber} [{f.Category}] {TruncateLine(f.Message)}");
             }
             return findings;
         }
@@ -685,7 +699,7 @@ public sealed class HarnessBrain
         }
         catch (Exception ex)
         {
-            Progress?.Report($"  {toolName}: error {ex.Message}");
+            Progress?.Invoke($"  {toolName}: error {ex.Message}");
             return new List<TaskFinding>();
         }
     }

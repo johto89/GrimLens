@@ -64,4 +64,7 @@ public sealed class ScanOptions
 
     /// <summary>Maximum LLM tool-use rounds per file review. Default: 3.</summary>
     public int MaxLlmRounds { get; init; } = 3;
+
+    /// <summary>Enable slower cross-check/adversarial LLM rounds 2-3 after initial findings. Default: false.</summary>
+    public bool DeepReview { get; init; } = false;
 }
