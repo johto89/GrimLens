@@ -158,6 +158,10 @@ public sealed class HarnessBrain
         var staticFindings = new ConcurrentBag<TaskFinding>();
 
         // Run all available static tools in parallel, then cross-check via LLM review.
+        Console.ForegroundColor = ConsoleColor.DarkGray;
+        Console.WriteLine("  Static analysis: Semgrep/CodeQL/RetireJS/DepCheck/Pattern...");
+        Console.ResetColor();
+
         var scanTasks = new List<Task<List<TaskFinding>>>();
 
         if (_semgrep != null && _surfaces.Get("semgrep")?.IsAvailable == true)
@@ -269,17 +273,26 @@ public sealed class HarnessBrain
         // ── Phase 4: LLM-powered review ─────────────────────────────────
         var llmNode = _tree.AddChild(root.Id, "LLM code review", TaskPriority.High, "llm");
         _ledger.RecordTaskStart(llmNode.Id);
+        Console.ForegroundColor = ConsoleColor.DarkGray;
+        Console.WriteLine($"  LLM review: {files.Count} file(s), loop={_options.MaxLlmRounds}...");
+        Console.ResetColor();
 
         var llmFindings = new ConcurrentBag<TaskFinding>();
 
         // Create per-file review tasks
+        int fileIndex = 0;
         foreach (var file in files)
         {
             if (ct.IsCancellationRequested) break;
+            fileIndex++;
 
             var relPath = Path.GetRelativePath(targetPath, file);
             var priority = DetermineFilePriority(file, relPath);
             var fileTask = _tree.AddChild(llmNode.Id, $"Review: {relPath}", priority, "llm");
+
+            Console.ForegroundColor = ConsoleColor.DarkGray;
+            Console.WriteLine($"  [{fileIndex}/{files.Count}] Reviewing: {relPath}");
+            Console.ResetColor();
 
             _ledger.RecordTaskStart(fileTask.Id);
 
