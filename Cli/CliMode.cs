@@ -23,6 +23,30 @@ public static class CliMode
 
     private static CancellationTokenSource? _currentOperationCts;
     private static readonly object _consoleLock = new();
+    private static readonly List<CancellationTokenSource> _scanCtsList = new();
+    private static int _scanCounter;
+
+    /// <summary>Cancels the running chat request, or any running background scans.</summary>
+    public static bool TryCancelCurrentOperation()
+    {
+        var op = _currentOperationCts;
+        if (op != null)
+        {
+            op.Cancel();
+            return true;
+        }
+        lock (_scanCtsList)
+        {
+            if (_scanCtsList.Count == 0) return false;
+            foreach (var c in _scanCtsList) c.Cancel();
+            return true;
+        }
+    }
+
+    public static int ActiveScanCount
+    {
+        get { lock (_scanCtsList) return _scanCtsList.Count; }
+    }
 
     private static void WriteProgress(string message)
     {
@@ -32,14 +56,6 @@ public static class CliMode
             Console.WriteLine(message);
             Console.ResetColor();
         }
-    }
-
-    public static bool TryCancelCurrentOperation()
-    {
-        var cts = _currentOperationCts;
-        if (cts == null) return false;
-        cts.Cancel();
-        return true;
     }
 
     public static async Task RunAsync(ModelProviderStore store, CancellationToken ct)
@@ -399,10 +415,11 @@ public static class CliMode
         {
             ChatMessage.System(AgentSystemPrompt)
         };
+        var historyLock = new object();
+        void AppendHistory(ChatMessage msg) { lock (historyLock) conversationHistory.Add(msg); }
 
         // Async input queue so the user can keep typing while a scan runs.
         var inputQueue = System.Threading.Channels.Channel.CreateUnbounded<string>();
-        var exitSignal = new TaskCompletionSource<bool>();
 
         async Task ProcessNaturalLanguageAsync(string queuedLine)
         {
@@ -410,63 +427,81 @@ public static class CliMode
             _currentOperationCts = opCts;
             var ct2 = opCts.Token;
 
-            conversationHistory.Add(ChatMessage.User(queuedLine));
-
-            if (conversationHistory.Count > 41)
+            List<ChatMessage> snapshot;
+            lock (historyLock)
             {
-                var system = conversationHistory[0];
-                conversationHistory = [system, .. conversationHistory.Skip(conversationHistory.Count - 40)];
+                conversationHistory.Add(ChatMessage.User(queuedLine));
+                if (conversationHistory.Count > 41)
+                {
+                    var system = conversationHistory[0];
+                    conversationHistory = [system, .. conversationHistory.Skip(conversationHistory.Count - 40)];
+                }
+                snapshot = conversationHistory.ToList();
             }
 
             try
             {
-                var responseTask = chatClient.CompleteAsync(conversationHistory, provider, cancellationToken: ct2);
+                var responseTask = chatClient.CompleteAsync(snapshot, provider, cancellationToken: ct2);
                 var spinnerFrames = new[] { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
                 int spinnerIndex = 0;
                 while (!responseTask.IsCompleted)
                 {
-                    Console.Write($"\r  {spinnerFrames[spinnerIndex % spinnerFrames.Length]} ");
+                    lock (_consoleLock) Console.Write($"\r  {spinnerFrames[spinnerIndex % spinnerFrames.Length]} ");
                     spinnerIndex++;
                     try { await Task.Delay(80, ct2); }
                     catch (OperationCanceledException) { break; }
                 }
-                Console.Write("\r     \r");
+                lock (_consoleLock) Console.Write("\r     \r");
 
                 var response = await responseTask;
                 var content = response.Content?.Trim() ?? "";
-                conversationHistory.Add(ChatMessage.Assistant(content));
+                AppendHistory(ChatMessage.Assistant(content));
 
                 var (displayText, action) = ExtractAgentAction(content);
 
-                Console.WriteLine();
-                if (!string.IsNullOrEmpty(displayText))
+                lock (_consoleLock)
                 {
-                    Console.ForegroundColor = ConsoleColor.White;
-                    foreach (var responseLine in displayText.Split('\n'))
-                        Console.WriteLine($"  {responseLine}");
-                    Console.ResetColor();
+                    Console.WriteLine();
+                    if (!string.IsNullOrEmpty(displayText))
+                    {
+                        Console.ForegroundColor = ConsoleColor.White;
+                        foreach (var responseLine in displayText.Split('\n'))
+                            Console.WriteLine($"  {responseLine}");
+                        Console.ResetColor();
+                    }
                 }
 
                 if (action != null)
                 {
-                    Console.WriteLine();
-                    await ExecuteAgentAction(chatClient, provider, action, ct2);
+                    // Scan runs in the background; the CLI loop stays responsive for chat.
+                    LaunchScanInBackground(chatClient, provider, action, ct2,
+                        onFinished: summary =>
+                        {
+                            if (summary != null)
+                                AppendHistory(ChatMessage.Assistant($"[background scan result] {summary}"));
+                        });
                 }
                 Console.WriteLine();
             }
             catch (OperationCanceledException)
             {
                 Console.WriteLine("  Cancelled.");
-                if (conversationHistory.Count > 1 && conversationHistory[^1].Role == "user")
-                    conversationHistory.RemoveAt(conversationHistory.Count - 1);
+                lock (historyLock)
+                {
+                    if (conversationHistory.Count > 1 && conversationHistory[^1].Role == "user")
+                        conversationHistory.RemoveAt(conversationHistory.Count - 1);
+                }
             }
             catch (Exception ex)
             {
                 Console.ForegroundColor = ConsoleColor.Red;
                 Console.WriteLine($"  Error: {ex.Message}");
                 Console.ResetColor();
-                if (conversationHistory.Count > 1 && conversationHistory[^1].Role == "user")
-                    conversationHistory.RemoveAt(conversationHistory.Count - 1);
+                lock (historyLock)
+                {
+                    if (conversationHistory.Count > 1 && conversationHistory[^1].Role == "user")
+                        conversationHistory.RemoveAt(conversationHistory.Count - 1);
+                }
                 Console.WriteLine();
             }
             finally
@@ -531,14 +566,9 @@ public static class CliMode
                             }
                             break;
                         case "/model":
-                            var newProvider = await SelectModelAsync(store, ct);
-                            if (newProvider != null)
-                            {
-                                provider = newProvider;
-                                Console.ForegroundColor = ConsoleColor.Green;
-                                Console.WriteLine($"  ✓ Switched to: {provider.Name} ({provider.ModelId})");
-                                Console.ResetColor();
-                            }
+                            // Listing here avoids fighting the input reader for stdin.
+                            Console.WriteLine("  Use /model <number>. Current models:");
+                            await HandleModelsCommand(store, chatClient, ct);
                             break;
                         case "/models":
                             await HandleModelsCommand(store, chatClient, ct);
@@ -549,22 +579,42 @@ public static class CliMode
                             Console.ResetColor();
                             await HandleModelsCommand(store, chatClient, ct);
                             break;
+                        case "/apikey" when tokens.Length > 2:
+                            // /apikey <group> <key> — set key inline (stdin is owned by the input reader)
+                            var grpName = tokens[1].Trim().ToLowerInvariant();
+                            var keyArg = tokens[2];
+                            store.SetGroupKey(grpName, keyArg);
+                            Console.ForegroundColor = ConsoleColor.Green;
+                            Console.WriteLine($"  ✓ Key saved for group '{grpName}'.");
+                            Console.ResetColor();
+                            break;
                         case "/apikey" when tokens.Length > 1:
                             var targetGroup = string.Join(' ', tokens.Skip(1)).Trim().ToLowerInvariant();
-                            await SetupApiKeyForGroupAsync(store, targetGroup, ct);
+                            Console.WriteLine($"  Usage: /apikey {targetGroup} <key>   (pass the key inline; it is saved to ~/.grimlens/model-settings.json)");
                             break;
                         case "/apikey":
                             await ShowApiKeyStatusAsync(store, ct);
                             break;
                         case "/serve":
-                            await HandleServeCommand(chatClient, provider, tokens, ct);
+                            _ = Task.Run(async () =>
+                            {
+                                try { await HandleServeCommand(chatClient, provider, tokens, ct); }
+                                catch (Exception ex) { WriteProgress($"  Server error: {ex.Message}"); }
+                            });
+                            Console.WriteLine("  Agent server starting in background (see messages above). You can keep chatting.");
                             break;
                         case "/clear":
-                            conversationHistory.Clear();
-                            conversationHistory.Add(ChatMessage.System(AgentSystemPrompt));
+                            lock (historyLock)
+                            {
+                                conversationHistory.Clear();
+                                conversationHistory.Add(ChatMessage.System(AgentSystemPrompt));
+                            }
                             Console.ForegroundColor = ConsoleColor.Green;
                             Console.WriteLine("  ✓ Conversation cleared.");
                             Console.ResetColor();
+                            break;
+                        case "/status":
+                            Console.WriteLine($"  Active background scans: {ActiveScanCount} | loop={_maxLlmRounds} | deep={( _deepReview ? "on" : "off")}");
                             break;
                         case "/help":
                             PrintAgentHelp();
@@ -594,6 +644,9 @@ public static class CliMode
                             Console.ResetColor();
                             break;
                         case "/exit" or "/quit" or "/q":
+                            int scans = ActiveScanCount;
+                            if (scans > 0)
+                                Console.WriteLine($"  NOTE: {scans} background scan(s) will be cancelled on exit.");
                             Console.WriteLine("  Goodbye!");
                             try { inputQueue.Writer.Complete(); } catch (ChannelClosedException) { }
                             return;
@@ -683,7 +736,7 @@ public static class CliMode
         }
     }
 
-    private static async Task ExecuteAgentAction(
+    private static async Task<string?> ExecuteAgentAction(
         UnifiedChatClient chatClient,
         ModelProviderConfig provider,
         AgentAction action,
@@ -697,7 +750,7 @@ public static class CliMode
             Console.ForegroundColor = ConsoleColor.Yellow;
             Console.WriteLine($"  Unknown action: {action.Action}");
             Console.ResetColor();
-            return;
+            return null;
         }
 
         if (string.IsNullOrEmpty(action.Path))
@@ -705,7 +758,7 @@ public static class CliMode
             Console.ForegroundColor = ConsoleColor.Yellow;
             Console.WriteLine("  No path specified for scan.");
             Console.ResetColor();
-            return;
+            return null;
         }
 
         var fullPath = Path.GetFullPath(action.Path);
@@ -714,7 +767,7 @@ public static class CliMode
             Console.ForegroundColor = ConsoleColor.Red;
             Console.WriteLine($"  Path not found: {fullPath}");
             Console.ResetColor();
-            return;
+            return null;
         }
 
         var opts = action.Options ?? new AgentActionOptions();
@@ -749,7 +802,50 @@ public static class CliMode
         if (pipeline == "legacy") tokenList.Add("--legacy");
         if (!string.IsNullOrEmpty(opts.Language)) { tokenList.Add("--lang"); tokenList.Add(opts.Language); }
 
-        await HandleScanCommand(chatClient, provider, tokenList.ToArray(), ct);
+        return await HandleScanCommand(chatClient, provider, tokenList.ToArray(), ct);
+    }
+
+    /// <summary>Launches an agent scan action in the background so the CLI stays responsive.</summary>
+    private static void LaunchScanInBackground(
+        UnifiedChatClient chatClient,
+        ModelProviderConfig provider,
+        AgentAction action,
+        CancellationToken ct,
+        Action<string?> onFinished)
+    {
+        var scanCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        int scanId;
+        lock (_scanCtsList)
+        {
+            _scanCtsList.Add(scanCts);
+            scanId = ++_scanCounter;
+        }
+        WriteProgress($"  ▶ Scan #{scanId} started in background — you can keep chatting; progress streams here.");
+
+        _ = Task.Run(async () =>
+        {
+            string? result = null;
+            try
+            {
+                result = await ExecuteAgentAction(chatClient, provider, action, scanCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                WriteProgress($"  ◀ Scan #{scanId} cancelled.");
+            }
+            catch (Exception ex)
+            {
+                WriteProgress($"  ◀ Scan #{scanId} error: {ex.Message}");
+            }
+            finally
+            {
+                lock (_scanCtsList) _scanCtsList.Remove(scanCts);
+                scanCts.Dispose();
+                if (result != null)
+                    WriteProgress($"  ◀ Scan #{scanId} done — {result}");
+                try { onFinished(result); } catch { }
+            }
+        });
     }
 
     // ── Agent Action Models ──────────────────────────────────────────────
@@ -841,7 +937,7 @@ public static class CliMode
 
     // ── Scan Command Handler ────────────────────────────────────────────────
 
-    private static async Task HandleScanCommand(
+    private static async Task<string?> HandleScanCommand(
         UnifiedChatClient chatClient,
         ModelProviderConfig provider,
         string[] tokens,
@@ -908,8 +1004,8 @@ public static class CliMode
 
         if (string.IsNullOrEmpty(targetPath))
         {
-            Console.WriteLine("  Usage: scan <path> [--scanner|--scanner-only] [--codeql] [--no-semgrep] [--legacy]");
-            return;
+            Console.WriteLine("  Usage: scan <path> [--codeql] [--no-semgrep] [--no-graph] [--legacy]");
+            return null;
         }
 
         var fullPath = Path.GetFullPath(targetPath);
@@ -918,7 +1014,7 @@ public static class CliMode
             Console.ForegroundColor = ConsoleColor.Red;
             Console.WriteLine($"  Path not found: {fullPath}");
             Console.ResetColor();
-            return;
+            return null;
         }
 
         var options = new ScanOptions
@@ -945,22 +1041,24 @@ public static class CliMode
         {
             if (legacyMode)
             {
-                await RunLegacyScan(chatClient, provider, options, ct);
+                return await RunLegacyScan(chatClient, provider, options, ct);
             }
             else
             {
-                await RunHarnessScan(chatClient, provider, options, ct);
+                return await RunHarnessScan(chatClient, provider, options, ct);
             }
         }
         catch (OperationCanceledException)
         {
             Console.WriteLine("  Scan cancelled.");
+            return null;
         }
         catch (Exception ex)
         {
             Console.ForegroundColor = ConsoleColor.Red;
             Console.WriteLine($"  Scan error: {ex.Message}");
             Console.ResetColor();
+            return null;
         }
     }
 
@@ -1309,7 +1407,7 @@ public static class CliMode
 
     // ── Harness2 Scan ───────────────────────────────────────────────────────
 
-    private static async Task RunHarnessScan(
+    private static async Task<string> RunHarnessScan(
         UnifiedChatClient chatClient,
         ModelProviderConfig provider,
         ScanOptions options,
@@ -1347,6 +1445,11 @@ public static class CliMode
         result.OutputDirectory = outputDir;
 
         PrintHarnessResults(result, jsonPath, htmlPath);
+
+        return $"Scan of {options.TargetPath} finished: {result.TotalFindings} findings " +
+               $"(pattern: {Math.Max(result.PatternFindings, 0)}, secrets: {Math.Max(result.SecretFindings, 0)}, " +
+               $"llm: {result.Findings.Count(f => f.DetectionMethod == "llm_review")}). " +
+               $"Report: {jsonPath} / {htmlPath}";
     }
 
     private static void PrintHarnessResults(HarnessScanResult result, string? jsonPath = null, string? htmlPath = null)
@@ -1371,7 +1474,7 @@ public static class CliMode
         if (result.DependencyCheckFindings >= 0)
             WriteStatLine("DepCheck", $"{result.DependencyCheckFindings}", "", "");
         if (result.PatternFindings >= 0)
-            WriteStatLine("Pattern", $"{result.PatternFindings}", "", "");
+            WriteStatLine("Pattern", $"{result.PatternFindings}", "Secrets", $"{Math.Max(result.SecretFindings, 0)}");
 
         if (!string.IsNullOrEmpty(jsonPath) || !string.IsNullOrEmpty(htmlPath))
         {
@@ -1565,7 +1668,7 @@ public static class CliMode
 
     // ── Legacy Scan ─────────────────────────────────────────────────────────
 
-    private static async Task RunLegacyScan(
+    private static async Task<string> RunLegacyScan(
         IChatClient chatClient,
         ModelProviderConfig provider,
         ScanOptions options,
@@ -1574,6 +1677,7 @@ public static class CliMode
         var agent = new ScanAgent(chatClient, provider, options);
         var results = await agent.RunAsync(ct);
         PrintLegacyResults(results);
+        return $"Legacy scan of {options.TargetPath} finished: {results.Count} issue(s).";
     }
 
     internal static void PrintResults(List<LlmComment> comments) => PrintLegacyResults(comments);

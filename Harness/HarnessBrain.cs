@@ -105,7 +105,8 @@ public sealed class HarnessBrain
             CodeqlFindings = -1,
             RetireJsFindings = -1,
             DependencyCheckFindings = -1,
-            PatternFindings = -1
+            PatternFindings = -1,
+            SecretFindings = -1
         };
 
         // ── Phase 0: Setup ──────────────────────────────────────────────
@@ -156,7 +157,7 @@ public sealed class HarnessBrain
 
         // Run all available static tools in parallel, then aggregate results.
         Progress?.Invoke("Round 1/3: Independent detection (tools + initial LLM review)...");
-        Progress?.Invoke($"  Scan services: BuiltInVulnScan[on], Semgrep[{(SemgrepAvailable ? "on" : "missing")}], CodeQL[{(CodeqlAvailable ? "on" : "missing/off")}]");
+        Progress?.Invoke($"  Scan services: BuiltInVulnScan[on], Secrets[on], Semgrep[{(SemgrepAvailable ? "on" : "missing")}], CodeQL[{(CodeqlAvailable ? "on" : "missing/off")}]");
 
         var scanTasks = new List<Task<List<TaskFinding>>>();
 
@@ -196,6 +197,25 @@ public sealed class HarnessBrain
             }).ToList();
         }));
 
+        // Secret scanner (built-in)
+        scanTasks.Add(RunToolAsync("Secrets", async () =>
+        {
+            var res = await Task.Run(() => SecretFileScanner.Scan(targetPath), ct);
+            return res.Select(vr => new TaskFinding
+            {
+                Id = Guid.NewGuid().ToString("N")[..12],
+                FilePath = vr.FilePath,
+                LineNumber = vr.LineNumber,
+                Severity = vr.Severity,
+                Category = vr.Type,
+                Message = vr.Description,
+                DetectionMethod = "secret",
+                Confidence = vr.Confidence,
+                SourceTool = "SecretScanner",
+                CodeSnippet = vr.CodeSnippet
+            }).ToList();
+        }));
+
         try
         {
             var results = await Task.WhenAll(scanTasks);
@@ -211,6 +231,8 @@ public sealed class HarnessBrain
                     f.SourceTool.Equals("CodeQL", StringComparison.OrdinalIgnoreCase));
             result.PatternFindings = staticFindings.Count(f =>
                 f.SourceTool.Equals("PatternScanner", StringComparison.OrdinalIgnoreCase));
+            result.SecretFindings = staticFindings.Count(f =>
+                f.SourceTool.Equals("SecretScanner", StringComparison.OrdinalIgnoreCase));
         }
         catch (Exception ex)
         {
@@ -223,9 +245,7 @@ public sealed class HarnessBrain
         // ── Phase 4: LLM-powered review ─────────────────────────────────
         var llmNode = _tree.AddChild(root.Id, "LLM code review", TaskPriority.High, "llm");
         _ledger.RecordTaskStart(llmNode.Id);
-        Console.ForegroundColor = ConsoleColor.DarkGray;
-        Console.WriteLine($"  LLM review: {files.Count} file(s), loop={_options.MaxLlmRounds}...");
-        Console.ResetColor();
+        Progress?.Invoke($"  LLM review: {files.Count} file(s), loop={_options.MaxLlmRounds}...");
 
         var llmFindings = new ConcurrentBag<TaskFinding>();
 
@@ -240,9 +260,7 @@ public sealed class HarnessBrain
             var priority = DetermineFilePriority(file, relPath);
             var fileTask = _tree.AddChild(llmNode.Id, $"Review: {relPath}", priority, "llm");
 
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine($"  [file {fileIndex}/{files.Count}] Reviewing: {relPath}");
-            Console.ResetColor();
+            Progress?.Invoke($"  [file {fileIndex}/{files.Count}] Reviewing: {relPath}");
 
             _ledger.RecordTaskStart(fileTask.Id);
 
@@ -318,7 +336,18 @@ public sealed class HarnessBrain
             Progress?.Invoke("  No findings — skipping final LLM summary.");
             result.Summary = "";
         }
-        else if (_options.DeepReview || _options.Verbose)
+        else if (_options.DeepReview)
+        {
+            // Round 2: LLM cross-checks findings from different tools (no re-scan)
+            Progress?.Invoke("  Round 2/3: Cross-checking findings (LLM)...");
+            var crossNotes = await CrossCheckAsync(deduplicated, result, ct);
+            result.CrossCheckNotes = crossNotes;
+
+            // Round 3: LLM adversarially challenges each finding and issues final verdicts
+            Progress?.Invoke("  Round 3/3: Adversarial final review (LLM)...");
+            result.Summary = await AdversarialReviewAsync(deduplicated, crossNotes, result, ct);
+        }
+        else if (_options.Verbose)
         {
             Progress?.Invoke("  Generating final summary (LLM)...");
             result.Summary = await GenerateSummaryAsync(deduplicated, result, ct);
@@ -474,6 +503,81 @@ public sealed class HarnessBrain
 
                     Findings:
                     {findingSummary}
+                    """
+            }
+        };
+
+        var response = await _chatClient.CompleteAsync(messages, _provider, cancellationToken: ct);
+        return response.Content ?? "";
+    }
+
+    /// <summary>Round 2: compare/corroborate findings across tools without re-scanning.</summary>
+    private async Task<string> CrossCheckAsync(
+        List<TaskFinding> findings, HarnessScanResult result, CancellationToken ct)
+    {
+        var findingList = string.Join("\n", findings.Take(60).Select((f, i) =>
+            $"#{i + 1} [{f.Severity}] {f.FilePath}:L{f.LineNumber} — {f.Message} (source: {f.SourceTool}, method: {f.DetectionMethod}, confidence: {f.Confidence:F2})"));
+
+        var messages = new List<ChatMessage>
+        {
+            new() { Role = "system", Content = _prompts.TriageSystemPrompt },
+            new()
+            {
+                Role = "user",
+                Content = $"""
+                    Cross-check these findings from independent detection tools (no re-scan, reason over the given data only).
+
+                    Tools used: {string.Join(", ", result.ToolsUsed)}
+                    Graph: {result.GraphStats ?? "not built"}
+
+                    Findings:
+                    {findingList}
+
+                    For each finding: note whether other tool findings corroborate or contradict it,
+                    merge duplicates, flag severity disagreements, and list which findings need deeper
+                    adversarial review. Be concise.
+                    """
+            }
+        };
+
+        var response = await _chatClient.CompleteAsync(messages, _provider, cancellationToken: ct);
+        return response.Content ?? "";
+    }
+
+    /// <summary>Round 3: adversarial challenge of each finding, final verdict + report.</summary>
+    private async Task<string> AdversarialReviewAsync(
+        List<TaskFinding> findings, string crossNotes, HarnessScanResult result, CancellationToken ct)
+    {
+        var findingList = string.Join("\n", findings.Take(60).Select((f, i) =>
+            $"#{i + 1} [{f.Severity}] {f.FilePath}:L{f.LineNumber} — {f.Message} (source: {f.SourceTool})"));
+
+        var messages = new List<ChatMessage>
+        {
+            new() { Role = "system", Content = _prompts.SummarySystemPrompt },
+            new()
+            {
+                Role = "user",
+                Content = $"""
+                    You are the final adversarial reviewer. Challenge every finding: argue for and against it,
+                    then issue a verdict (confirmed / needs-review / likely-false-positive). Reason only over
+                    the supplied data — do not request a re-scan.
+
+                    Stats:
+                    - Files scanned: {result.FilesScanned}
+                    - Total findings: {findings.Count}
+                    - By severity: {string.Join(", ", findings.GroupBy(f => f.Severity).Select(g => $"{g.Key}: {g.Count()}"))}
+
+                    Findings:
+                    {findingList}
+
+                    Round-2 cross-check notes:
+                    {crossNotes}
+
+                    Produce the FINAL audit report:
+                    1. Executive summary (2-3 sentences)
+                    2. Per-finding verdicts with one-line justification
+                    3. Critical items requiring immediate action
+                    4. Prioritized recommendations
                     """
             }
         };
@@ -686,6 +790,8 @@ public sealed class HarnessScanResult
     public int RetireJsFindings { get; set; }
     public int DependencyCheckFindings { get; set; }
     public int PatternFindings { get; set; }
+    public int SecretFindings { get; set; }
+    public string? CrossCheckNotes { get; set; }
     public List<TaskFinding> Findings { get; set; } = new();
     public string Summary { get; set; } = "";
     public string? GraphStats { get; set; }
