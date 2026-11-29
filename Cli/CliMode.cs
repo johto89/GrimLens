@@ -375,7 +375,7 @@ public static class CliMode
         {"action":"scan","path":"<absolute_or_relative_path>","pipeline":"harness","options":{}}
         ```
 
-        Pipeline options: "harness" (default, Graph+Semgrep+CodeQL+RetireJS+DepCheck+LLM), "legacy" (LLM-only)
+        Pipeline options: "harness" (default, Graph+BuiltInVulnScan+Semgrep+CodeQL+LLM), "legacy" (LLM-only)
         Options: "codeql":true, "no_semgrep":true, "no_graph":true, "no_dataflow":true, "scanner_only":true, "verbose":true, "language":"csharp"
 
         ## Rules

@@ -43,15 +43,11 @@ public sealed class HarnessBrain
     // External tools (nullable — may not be installed)
     private readonly SemgrepTool? _semgrep;
     private readonly CodeqlTool? _codeql;
-    private readonly RetireJsTool? _retireJs;
-    private readonly DependencyCheckTool? _dependencyCheck;
     private readonly VulnerabilityScanner _patternScanner;
 
     // Tool availability flags (for report filtering)
     public bool SemgrepAvailable => _semgrep != null;
     public bool CodeqlAvailable => _codeql != null && _options.UseCodeql;
-    public bool RetireJsAvailable => _retireJs != null;
-    public bool DependencyCheckAvailable => _dependencyCheck != null;
 
     /// <summary>Optional progress sink used by CLI to show live tool completion.</summary>
     public Action<string>? Progress { get; set; }
@@ -94,8 +90,6 @@ public sealed class HarnessBrain
         // Try to register external tools
         _semgrep = TryInitSemgrep();
         _codeql = TryInitCodeql();
-        _retireJs = TryInitRetireJs();
-        _dependencyCheck = TryInitDependencyCheck();
         _patternScanner = new VulnerabilityScanner(new PatternService(), _flowService);
     }
 
@@ -154,7 +148,7 @@ public sealed class HarnessBrain
         _tree.MarkCompleted(graphNode.Id);
         _ledger.RecordTaskComplete(graphNode.Id, result.GraphStats ?? "skipped");
 
-        // ── Phase 3: Static analysis (Semgrep + CodeQL + RetireJS + DependencyCheck) ──
+        // ── Phase 3: Static analysis (built-in scan service + Semgrep + CodeQL) ──
         var staticNode = _tree.AddChild(root.Id, "Static analysis (SAST tools)", TaskPriority.High, "static");
         _ledger.RecordTaskStart(staticNode.Id);
 
@@ -162,53 +156,13 @@ public sealed class HarnessBrain
 
         // Run all available static tools in parallel, then aggregate results.
         Progress?.Invoke("Round 1/3: Independent detection (tools + initial LLM review)...");
-        Progress?.Invoke($"  Static services: Pattern[on], Semgrep[{(SemgrepAvailable ? "on" : "missing")}], CodeQL[{(CodeqlAvailable ? "on" : "missing/off")}], RetireJS[{(RetireJsAvailable ? "on" : "missing")}], DepCheck[{(DependencyCheckAvailable ? "on" : "missing")}]");
+        Progress?.Invoke($"  Scan services: BuiltInVulnScan[on], Semgrep[{(SemgrepAvailable ? "on" : "missing")}], CodeQL[{(CodeqlAvailable ? "on" : "missing/off")}]");
 
         var scanTasks = new List<Task<List<TaskFinding>>>();
 
         if (_semgrep != null && _surfaces.Get("semgrep")?.IsAvailable == true)
         {
             scanTasks.Add(RunToolAsync("Semgrep", () => _semgrep.ScanAsync(targetPath, ct: ct)));
-        }
-
-        if (_retireJs != null && _retireJs.IsAvailable())
-        {
-            scanTasks.Add(RunToolAsync("RetireJS", async () =>
-            {
-                var sf = await _retireJs.ScanAsync(targetPath, ct);
-                return sf.Select(f => new TaskFinding
-                {
-                    Id = Guid.NewGuid().ToString("N")[..12],
-                    FilePath = f.FilePath,
-                    LineNumber = f.LineNumber,
-                    Severity = f.Severity,
-                    Category = f.Title,
-                    Message = f.Description,
-                    DetectionMethod = "retirejs",
-                    Confidence = f.Confidence,
-                    SourceTool = "RetireJs"
-                }).ToList();
-            }));
-        }
-
-        if (_dependencyCheck != null && _dependencyCheck.IsAvailable())
-        {
-            scanTasks.Add(RunToolAsync("DepCheck", async () =>
-            {
-                var sf = await _dependencyCheck.ScanAsync(targetPath, ct);
-                return sf.Select(f => new TaskFinding
-                {
-                    Id = Guid.NewGuid().ToString("N")[..12],
-                    FilePath = f.FilePath,
-                    LineNumber = f.LineNumber,
-                    Severity = f.Severity,
-                    Category = f.Title,
-                    Message = f.Description,
-                    DetectionMethod = "dependency-check",
-                    Confidence = f.Confidence,
-                    SourceTool = "DependencyCheck"
-                }).ToList();
-            }));
         }
 
         if (_codeql != null && _surfaces.Get("codeql")?.IsAvailable == true && _options.UseCodeql)
@@ -255,12 +209,6 @@ public sealed class HarnessBrain
             if (CodeqlAvailable)
                 result.CodeqlFindings = staticFindings.Count(f =>
                     f.SourceTool.Equals("CodeQL", StringComparison.OrdinalIgnoreCase));
-            if (RetireJsAvailable)
-                result.RetireJsFindings = staticFindings.Count(f =>
-                    f.SourceTool.Equals("RetireJs", StringComparison.OrdinalIgnoreCase));
-            if (DependencyCheckAvailable)
-                result.DependencyCheckFindings = staticFindings.Count(f =>
-                    f.SourceTool.Equals("DependencyCheck", StringComparison.OrdinalIgnoreCase));
             result.PatternFindings = staticFindings.Count(f =>
                 f.SourceTool.Equals("PatternScanner", StringComparison.OrdinalIgnoreCase));
         }
@@ -725,17 +673,6 @@ public sealed class HarnessBrain
         return surface.IsAvailable ? tool : null;
     }
 
-    private RetireJsTool? TryInitRetireJs()
-    {
-        var tool = new RetireJsTool();
-        return tool.IsAvailable() ? tool : null;
-    }
-
-    private DependencyCheckTool? TryInitDependencyCheck()
-    {
-        var tool = new DependencyCheckTool();
-        return tool.IsAvailable() ? tool : null;
-    }
 }
 
 // ── Result model ────────────────────────────────────────────────────────
