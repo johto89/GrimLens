@@ -498,7 +498,7 @@ public static class CliMode
                 Console.Write("  ⏳ ");
                 Console.ResetColor();
 
-                var response = await chatClient.CompleteAsync(conversationHistory, provider, ct: ct);
+                var response = await chatClient.CompleteAsync(conversationHistory, provider, cancellationToken: ct);
                 var content = response.Content?.Trim() ?? "";
 
                 conversationHistory.Add(ChatMessage.Assistant(content));

@@ -1,26 +1,30 @@
 <p align="center">
-  <img src="docs/banner.svg" alt="GrimLens — Hybrid Code Review Tool" width="100%">
+  <img src="docs/banner.svg" alt="GrimLens — AI Security Code Review Agent" width="100%">
 </p>
 
 <p align="center">
-  <img alt=".NET 8" src="https://img.shields.io/badge/.NET-8-512BD4?style=flat-square">
+  <img alt=".NET 9" src="https://img.shields.io/badge/.NET-9-512BD4?style=flat-square">
   <img alt="CLI" src="https://img.shields.io/badge/interface-CLI-1a1a2e?style=flat-square">
   <img alt="OpenAI Compatible" src="https://img.shields.io/badge/OpenAI-compatible-10a37f?style=flat-square">
   <img alt="Anthropic Compatible" src="https://img.shields.io/badge/Anthropic-compatible-d4a574?style=flat-square">
   <img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square">
 </p>
 
-# GrimLens — Hybrid Code Review Tool
+# GrimLens — AI Security Code Review Agent
 
 **[Introduction](#introduction) | [Features](#features) | [Architecture](#architecture) | [Scan Pipeline](#scan-pipeline) | [Requirements](#requirements) | [Build](#build) | [Usage](#usage) | [Configuration](#configuration) | [Supported Languages](#supported-languages) | [Tools](#llm-tools) | [Security](#security) | [License](#license)**
 
-**GrimLens** is a CLI code review tool that combines deterministic rule pipelines with an LLM agent
-loop. It scans entire source files — not diffs — producing precise line-level comments with severity,
-category, and actionable suggestions. Built-in multi-language rulesets cover NPE, thread-safety, XSS,
+**GrimLens** is a conversational AI agent for security-focused code review. Talk to it in natural
+language — describe what you want to analyze, and the agent understands your intent and executes
+the appropriate scan. No need to memorize CLI commands; just chat.
+
+Under the hood, GrimLens combines deterministic rule pipelines with an LLM agent loop, scanning
+entire source files — not diffs — to produce precise line-level findings with severity, category,
+and actionable suggestions. Built-in multi-language rulesets cover NPE, thread-safety, XSS,
 SQL injection, path traversal and more.
 
-Ported from [open-code-review](https://github.com/AlibabaCloudDocs/open-code-review) (Go) to .NET 8,
-with an interactive CLI modeled after [RedTeamAgents](https://github.com/johto89/RedTeamAgents).
+Built on .NET 9 with an interactive CLI modeled after [RedTeamAgents](https://github.com/johto89/RedTeamAgents).
+Originally ported from [open-code-review](https://github.com/AlibabaCloudDocs/open-code-review) (Go).
 
 > This tool is intended for authorized security review, internal code audit and development workflow
 > integration. Always review findings in context before acting on them.
@@ -29,11 +33,23 @@ with an interactive CLI modeled after [RedTeamAgents](https://github.com/johto89
 
 ## Introduction
 
-A thorough code review needs more than a single LLM pass. Small files get a focused scan; large files
-(200+ lines) first receive a planning pass that identifies the riskiest regions. The main review
-runs in a tool-use loop — the LLM can search the codebase, read related files, and navigate the
-project before recording each finding. Duplicate comments are consolidated, and once all files are
-done, a project-level summary highlights cross-cutting patterns and hotspots.
+GrimLens is a **conversational agent** — you describe what you want in natural language, and it
+figures out the rest. No command syntax to remember:
+
+```
+You: quét source code trong thư mục ./src tìm lỗi bảo mật
+GrimLens: Tôi sẽ quét thư mục ./src để tìm lỗi bảo mật...
+          [triggers scan automatically]
+
+You: review file login.cs xem có SQL injection không
+GrimLens: Để tôi kiểm tra file login.cs cho SQL injection...
+          [scans with focused context]
+```
+
+Under the hood, a thorough code review needs more than a single LLM pass. Small files get a focused
+scan; large files (200+ lines) first receive a planning pass that identifies the riskiest regions.
+The main review runs in a tool-use loop — the LLM can search the codebase, read related files, and
+navigate the project before recording each finding.
 
 GrimLens is built for:
 
@@ -65,21 +81,23 @@ All prompts, rules and output are in English.
 | Feature | Description |
 |---|---|
 | Dual protocol | OpenAI-compatible API and Anthropic Messages API. |
-| Multiple providers | GPT-4o, GPT-4o-mini, o3-mini, Claude Sonnet/Haiku/Opus, Ollama, LM Studio. |
-| Provider groups | Providers sharing a group share one API key (e.g., all OpenAI models use one key). |
-| Interactive setup | Color-coded model picker: magenta = Anthropic, green = OpenAI. |
+| 35+ providers | Anthropic, Codex, Copilot, Deep Hat, Groq, LM Studio, Ollama, OpenAI, OpenCode (free/local/Go), OpenRouter. |
+| Provider groups | Providers sharing a group share one API key — `/apikey` shows status per group, `/apikey <group>` to set. |
+| Free models | OpenCode free/Go models work without API key (beam-free, deepseek-v4-pro, gpt-6-luna, etc.). |
 | Secure key storage | API keys stored at `~/.grimlens/model-settings.json` with Unix 0600 permissions. |
 | Masked input | API key entry hides characters with asterisks. |
 
-### CLI interface
+### Conversational CLI
 
 | Feature | Description |
 |---|---|
-| Interactive mode | Enter the CLI, pick a model, then run scan commands interactively. |
+| **Agent mode** | Natural language input — describe what you want, GrimLens understands and executes. |
+| Slash commands | `/models`, `/model <n>`, `/apikey`, `/clear`, `/help`, `/exit` — prefixed with `/` to distinguish from prompts. |
 | Non-interactive mode | `grimlens scan <path> [--lang X] [--concurrency N]` for CI/CD. |
+| RTA-style model list | Grouped providers with status markers (● available, ○ inactive), color per type. |
+| 35+ model providers | Anthropic, Codex, Copilot, Groq, OpenAI, OpenCode, OpenRouter, Ollama, LM Studio. |
 | ASCII banner | Dark fantasy themed startup banner. |
 | Severity coloring | Findings color-coded: red = Critical, yellow = High, cyan = Medium, gray = Low. |
-| Session commands | `scan`, `model`, `apikey`, `exit` — minimal, focused command set. |
 | Exit codes | 0 = clean/low, 2 = critical or high findings detected. |
 
 ### Rules and templates
@@ -289,13 +307,13 @@ After all files are reviewed, the LLM produces a project-level summary:
 
 ## Requirements
 
-- [.NET 8 SDK](https://dotnet.microsoft.com/download) or later.
+- [.NET 9 SDK](https://dotnet.microsoft.com/download) or later.
 - Windows, Linux or macOS.
-- At least one LLM provider:
-  - OpenAI API key (GPT-4o, GPT-4o-mini, o3-mini);
-  - Anthropic API key (Claude Sonnet, Haiku, Opus);
-  - Ollama running locally (disabled by default);
-  - LM Studio running locally (disabled by default).
+- At least one LLM provider (OpenCode free models work out of the box — no API key needed):
+  - **Free (no key)**: OpenCode free/Go models (beam-free, deepseek-v4-pro, gpt-6-luna, etc.);
+  - **API key**: OpenAI, Anthropic, Groq, OpenRouter, Deep Hat (Kindo);
+  - **OAuth**: GitHub Codex, GitHub Copilot;
+  - **Local**: Ollama, LM Studio (disabled by default).
 
 ---
 
@@ -330,7 +348,7 @@ The published binary is named `grimlens` (Linux) or `grimlens.exe` (Windows).
 
 ## Usage
 
-### Interactive mode
+### Interactive mode (conversational agent)
 
 ```bash
 grimlens
@@ -342,24 +360,24 @@ grimlens
    ║     The Eye That Sees Through Code           ║
    ╚══════════════════════════════════════════════╝
 
-  Select a model:
-    [1] gpt-4o              (OpenAI)
-    [2] gpt-4o-mini         (OpenAI)
-    [3] o3-mini             (OpenAI)
-    [4] claude-sonnet-4-20250514   (Anthropic)
-    [5] claude-haiku-4-20250514    (Anthropic)
-    [6] claude-opus-4-20250514     (Anthropic)
+  Model: OpenCode beam-free (beam-free)
 
-  Enter model number: 4
+  grimlens> quét source code trong thư mục ./src
+  ⏳ Tôi sẽ quét thư mục ./src để tìm lỗi bảo mật...
+     [scan triggers automatically]
 
-  Enter API key for Anthropic: ********
+  grimlens> review file login.cs xem có SQL injection không
+  ⏳ Để tôi kiểm tra file login.cs...
 
-  GrimLens> scan ./src
-  GrimLens> scan ./src/auth/login.cs
-  GrimLens> model
-  GrimLens> apikey
-  GrimLens> exit
+  grimlens> /models          ← slash commands for CLI operations
+  grimlens> /model 5         ← switch model by number
+  grimlens> /apikey openai   ← set API key for a provider group
+  grimlens> /help
+  grimlens> /exit
 ```
+
+Just type naturally — the agent understands your intent and triggers scans automatically.
+Use `/` prefix for CLI operations (model switching, API keys, etc.).
 
 ### Non-interactive mode (CI/CD)
 
@@ -460,18 +478,24 @@ Override or extend the built-in rules by placing markdown files in:
 
 Rule file names match the language identifier: `python.md`, `csharp.md`, `ts_js_tsx_jsx.md`, etc.
 
-### Default providers
+### Default providers (35+)
 
-| Provider | Model ID | Type | Group | Default |
-|---|---|---|---|---|
-| OpenAI | `gpt-4o` | OpenAI | openai | Enabled |
-| OpenAI | `gpt-4o-mini` | OpenAI | openai | Enabled |
-| OpenAI | `o3-mini` | OpenAI | openai | Enabled |
-| Anthropic | `claude-sonnet-4-20250514` | Anthropic | anthropic | Enabled |
-| Anthropic | `claude-haiku-4-20250514` | Anthropic | anthropic | Enabled |
-| Anthropic | `claude-opus-4-20250514` | Anthropic | anthropic | Enabled |
-| Ollama | `ollama` | OpenAI | ollama | Disabled |
-| LM Studio | `lm-studio` | OpenAI | lm-studio | Disabled |
+| Group | Model IDs | Needs Key | Default |
+|---|---|---|---|
+| **Anthropic** | `claude-sonnet` | API key | Disabled |
+| **Codex** | `gpt-5.3-codex` | OAuth | Disabled |
+| **Deep Hat (Kindo)** | `deepseek-v3` | API key | Disabled |
+| **Copilot** | `gpt-5.4` | OAuth | Disabled |
+| **Groq** | `llama-3.1-8b-instant` | API key | Disabled |
+| **LM Studio** | `lm-studio` | Local | Disabled |
+| **Ollama** | `qwen2.5:0.5b` | Local | Disabled |
+| **OpenAI** | `gpt-4o-mini` | API key | Disabled |
+| **OpenCode free** | `beam-free`, `claude-haiku-5-5`, `deepseek-v4-pro`, `gpt-6-luna`, `grok-4.7`, `kimi-k2.7-code` | Free | Enabled |
+| **OpenCode local** | `codex`, `copilot` | Local | Enabled |
+| **OpenCode Go** | `kimi-k3`, `longcat-2.0`, `phi-5-mini`, `qwen3-coder`, etc. | Free | Disabled |
+| **OpenRouter** | `meta-llama/llama-3.1-8b-instruct:free` | API key | Disabled |
+
+Use `/models` to see the full list with availability status. Use `/model <number>` to switch.
 
 ---
 
