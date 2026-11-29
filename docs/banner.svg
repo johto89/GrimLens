@@ -1,0 +1,187 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#0a0a0f;stop-opacity:1"/>
+      <stop offset="50%" style="stop-color:#12101d;stop-opacity:1"/>
+      <stop offset="100%" style="stop-color:#0d0b15;stop-opacity:1"/>
+    </linearGradient>
+    <linearGradient id="eyeGlow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#8b5cf6;stop-opacity:1"/>
+      <stop offset="50%" style="stop-color:#a855f7;stop-opacity:1"/>
+      <stop offset="100%" style="stop-color:#6d28d9;stop-opacity:1"/>
+    </linearGradient>
+    <linearGradient id="irisGlow" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#c084fc;stop-opacity:1"/>
+      <stop offset="100%" style="stop-color:#7c3aed;stop-opacity:1"/>
+    </linearGradient>
+    <linearGradient id="runeGlow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#a855f7;stop-opacity:0.8"/>
+      <stop offset="100%" style="stop-color:#6d28d9;stop-opacity:0.2"/>
+    </linearGradient>
+    <filter id="glow">
+      <feGaussianBlur stdDeviation="3" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="softGlow">
+      <feGaussianBlur stdDeviation="6" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="bigGlow">
+      <feGaussianBlur stdDeviation="12" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <radialGradient id="eyeAura" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" style="stop-color:#a855f7;stop-opacity:0.15"/>
+      <stop offset="70%" style="stop-color:#6d28d9;stop-opacity:0.05"/>
+      <stop offset="100%" style="stop-color:#0a0a0f;stop-opacity:0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1200" height="400" fill="url(#bg)"/>
+
+  <!-- Subtle grid pattern -->
+  <g opacity="0.03">
+    <line x1="0" y1="0" x2="0" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="60" y1="0" x2="60" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="120" y1="0" x2="120" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="180" y1="0" x2="180" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="240" y1="0" x2="240" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="300" y1="0" x2="300" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="360" y1="0" x2="360" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="420" y1="0" x2="420" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="480" y1="0" x2="480" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="540" y1="0" x2="540" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="600" y1="0" x2="600" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="660" y1="0" x2="660" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="720" y1="0" x2="720" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="780" y1="0" x2="780" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="840" y1="0" x2="840" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="900" y1="0" x2="900" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="960" y1="0" x2="960" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="1020" y1="0" x2="1020" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="1080" y1="0" x2="1080" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="1140" y1="0" x2="1140" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="1200" y1="0" x2="1200" y2="400" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="0" y1="40" x2="1200" y2="40" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="0" y1="80" x2="1200" y2="80" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="0" y1="120" x2="1200" y2="120" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="0" y1="160" x2="1200" y2="160" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="0" y1="200" x2="1200" y2="200" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="0" y1="240" x2="1200" y2="240" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="0" y1="280" x2="1200" y2="280" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="0" y1="320" x2="1200" y2="320" stroke="#a855f7" stroke-width="0.5"/>
+    <line x1="0" y1="360" x2="1200" y2="360" stroke="#a855f7" stroke-width="0.5"/>
+  </g>
+
+  <!-- Floating rune particles -->
+  <g filter="url(#glow)" opacity="0.4">
+    <text x="80" y="90" font-family="serif" font-size="18" fill="#a855f7" transform="rotate(-15,80,90)">&#x16A0;</text>
+    <text x="200" y="340" font-family="serif" font-size="14" fill="#7c3aed" transform="rotate(20,200,340)">&#x16B1;</text>
+    <text x="1050" y="80" font-family="serif" font-size="16" fill="#8b5cf6" transform="rotate(10,1050,80)">&#x16C1;</text>
+    <text x="1120" y="310" font-family="serif" font-size="20" fill="#6d28d9" transform="rotate(-8,1120,310)">&#x16D2;</text>
+    <text x="150" y="200" font-family="serif" font-size="12" fill="#9333ea" transform="rotate(25,150,200)">&#x16A8;</text>
+    <text x="980" y="250" font-family="serif" font-size="15" fill="#7c3aed" transform="rotate(-12,980,250)">&#x16BE;</text>
+    <text x="350" y="60" font-family="serif" font-size="13" fill="#a855f7" transform="rotate(5,350,60)">&#x16A2;</text>
+    <text x="880" y="350" font-family="serif" font-size="17" fill="#6d28d9" transform="rotate(-20,880,350)">&#x16B7;</text>
+  </g>
+
+  <!-- Eye aura -->
+  <circle cx="600" cy="185" r="140" fill="url(#eyeAura)"/>
+
+  <!-- The Eye - outer shape -->
+  <g filter="url(#softGlow)">
+    <path d="M 440 185 Q 520 110 600 110 Q 680 110 760 185 Q 680 260 600 260 Q 520 260 440 185 Z"
+          fill="none" stroke="url(#eyeGlow)" stroke-width="2.5" opacity="0.9"/>
+  </g>
+
+  <!-- Eye inner dark -->
+  <path d="M 455 185 Q 528 120 600 120 Q 672 120 745 185 Q 672 250 600 250 Q 528 250 455 185 Z"
+        fill="#0d0b15" opacity="0.8"/>
+
+  <!-- Iris outer ring -->
+  <circle cx="600" cy="185" r="52" fill="none" stroke="url(#irisGlow)" stroke-width="2" filter="url(#glow)"/>
+
+  <!-- Iris fill -->
+  <circle cx="600" cy="185" r="48" fill="#1a0a2e" opacity="0.9"/>
+  <circle cx="600" cy="185" r="48" fill="url(#eyeGlow)" opacity="0.15"/>
+
+  <!-- Iris detail lines -->
+  <g stroke="#7c3aed" stroke-width="0.5" opacity="0.4">
+    <line x1="600" y1="137" x2="600" y2="155"/>
+    <line x1="600" y1="215" x2="600" y2="233"/>
+    <line x1="552" y1="185" x2="570" y2="185"/>
+    <line x1="630" y1="185" x2="648" y2="185"/>
+    <line x1="566" y1="151" x2="578" y2="163"/>
+    <line x1="622" y1="207" x2="634" y2="219"/>
+    <line x1="634" y1="151" x2="622" y2="163"/>
+    <line x1="578" y1="207" x2="566" y2="219"/>
+  </g>
+
+  <!-- Pupil -->
+  <circle cx="600" cy="185" r="22" fill="#0a0a0f"/>
+  <circle cx="600" cy="185" r="20" fill="#1a0530"/>
+
+  <!-- Pupil vertical slit (cat eye / dark fantasy) -->
+  <ellipse cx="600" cy="185" rx="6" ry="18" fill="#0a0a0f"/>
+
+  <!-- Pupil highlight -->
+  <circle cx="592" cy="175" r="4" fill="#c084fc" opacity="0.6"/>
+  <circle cx="610" cy="192" r="2" fill="#a855f7" opacity="0.4"/>
+
+  <!-- Scanning beam lines from eye -->
+  <g opacity="0.12" stroke="#a855f7" stroke-width="0.5">
+    <line x1="460" y1="185" x2="100" y2="100"/>
+    <line x1="460" y1="185" x2="80" y2="300"/>
+    <line x1="740" y1="185" x2="1100" y2="90"/>
+    <line x1="740" y1="185" x2="1120" y2="280"/>
+  </g>
+
+  <!-- Code fragments floating (left side) -->
+  <g font-family="'Courier New', monospace" font-size="10" fill="#4c1d95" opacity="0.25">
+    <text x="40" y="140">if (input.Contains("'"))</text>
+    <text x="60" y="160">  throw SqlInjection;</text>
+    <text x="30" y="260">eval(userInput);</text>
+    <text x="50" y="280">// UNSAFE: RCE vector</text>
+  </g>
+
+  <!-- Code fragments floating (right side) -->
+  <g font-family="'Courier New', monospace" font-size="10" fill="#4c1d95" opacity="0.25">
+    <text x="880" y="130">password = "admin123";</text>
+    <text x="900" y="150">// CRITICAL: hardcoded</text>
+    <text x="870" y="270">File.Read(userPath);</text>
+    <text x="890" y="290">// HIGH: path traversal</text>
+  </g>
+
+  <!-- Title text -->
+  <text x="600" y="320" text-anchor="middle" font-family="'Georgia', 'Times New Roman', serif"
+        font-size="52" font-weight="bold" fill="#e9d5ff" filter="url(#glow)" letter-spacing="8">
+    GRIMLENS
+  </text>
+
+  <!-- Subtitle -->
+  <text x="600" y="355" text-anchor="middle" font-family="'Segoe UI', Arial, sans-serif"
+        font-size="14" fill="#7c3aed" letter-spacing="4" opacity="0.8">
+    HYBRID CODE REVIEW &#x2022; DETERMINISTIC PIPELINES + LLM AGENT
+  </text>
+
+  <!-- Bottom decorative line -->
+  <line x1="350" y1="375" x2="850" y2="375" stroke="url(#runeGlow)" stroke-width="1"/>
+
+  <!-- Corner rune accents -->
+  <g filter="url(#glow)" opacity="0.3">
+    <path d="M 20 20 L 60 20 M 20 20 L 20 60" stroke="#7c3aed" stroke-width="1.5" fill="none"/>
+    <path d="M 1180 20 L 1140 20 M 1180 20 L 1180 60" stroke="#7c3aed" stroke-width="1.5" fill="none"/>
+    <path d="M 20 380 L 60 380 M 20 380 L 20 340" stroke="#7c3aed" stroke-width="1.5" fill="none"/>
+    <path d="M 1180 380 L 1140 380 M 1180 380 L 1180 340" stroke="#7c3aed" stroke-width="1.5" fill="none"/>
+  </g>
+</svg>

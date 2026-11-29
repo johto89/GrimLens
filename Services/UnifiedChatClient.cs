@@ -1,0 +1,410 @@
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using OpenCodeReview.Models;
+
+namespace OpenCodeReview.Services;
+
+/// <summary>
+/// Unified LLM client routing requests to OpenAI-compatible or Anthropic APIs
+/// based on provider type. Ported from RedTeamAgents ChatClient.cs (simplified).
+/// </summary>
+public sealed class UnifiedChatClient : IChatClient, IDisposable
+{
+    private readonly HttpClient _httpClient;
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+    };
+
+    public UnifiedChatClient(HttpClient? httpClient = null)
+    {
+        _httpClient = httpClient ?? new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+    }
+
+    public async Task<ChatResponse> CompleteAsync(
+        List<ChatMessage> messages,
+        ModelProviderConfig provider,
+        List<ToolDefinition>? tools = null,
+        CancellationToken cancellationToken = default)
+    {
+        return provider.Type switch
+        {
+            ProviderType.Anthropic => await AnthropicCompleteAsync(messages, provider, tools, cancellationToken),
+            ProviderType.OpenAi => await OpenAiCompleteAsync(messages, provider, tools, cancellationToken),
+            _ => throw new NotSupportedException($"Unsupported provider type: {provider.Type}")
+        };
+    }
+
+    public async Task<bool> HealthCheckAsync(ModelProviderConfig provider, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var messages = new List<ChatMessage> { ChatMessage.User("ping") };
+            var testProvider = new ModelProviderConfig
+            {
+                Name = provider.Name,
+                Type = provider.Type,
+                BaseUrl = provider.BaseUrl,
+                ApiKey = provider.ApiKey,
+                ModelId = provider.ModelId,
+                MaxTokens = 5,
+                Temperature = 0
+            };
+            await CompleteAsync(messages, testProvider, cancellationToken: cancellationToken);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    // ─── OpenAI-compatible path ─────────────────────────────────────────────
+
+    private async Task<ChatResponse> OpenAiCompleteAsync(
+        List<ChatMessage> messages,
+        ModelProviderConfig provider,
+        List<ToolDefinition>? tools,
+        CancellationToken ct)
+    {
+        var baseUrl = provider.BaseUrl.TrimEnd('/');
+        var url = $"{baseUrl}/chat/completions";
+
+        var body = new JsonObject
+        {
+            ["model"] = provider.ModelId,
+            ["messages"] = SerializeOpenAiMessages(messages),
+            ["temperature"] = provider.Temperature,
+            ["max_tokens"] = provider.MaxTokens
+        };
+
+        if (tools is { Count: > 0 })
+        {
+            body["tools"] = JsonSerializer.SerializeToNode(tools, JsonOpts);
+            body["tool_choice"] = "auto";
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", provider.ApiKey);
+        request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+
+        using var response = await _httpClient.SendAsync(request, ct);
+        var responseBody = await response.Content.ReadAsStringAsync(ct);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            // Truncate error body to prevent leaking sensitive data in stack traces
+            var safeBody = responseBody.Length > 500 ? responseBody[..500] + "..." : responseBody;
+            throw new HttpRequestException(
+                $"OpenAI API error {(int)response.StatusCode}: {safeBody}");
+        }
+
+        return ParseOpenAiResponse(responseBody);
+    }
+
+    private static JsonArray SerializeOpenAiMessages(List<ChatMessage> messages)
+    {
+        var array = new JsonArray();
+        foreach (var msg in messages)
+        {
+            var obj = new JsonObject { ["role"] = msg.Role };
+
+            if (msg.Role == "tool")
+            {
+                obj["content"] = msg.Content;
+                obj["tool_call_id"] = msg.ToolCallId;
+            }
+            else if (msg.ToolCalls is { Count: > 0 })
+            {
+                // Assistant message with tool calls
+                obj["content"] = msg.Content;
+                var tcArray = new JsonArray();
+                foreach (var tc in msg.ToolCalls)
+                {
+                    tcArray.Add(new JsonObject
+                    {
+                        ["id"] = tc.Id,
+                        ["type"] = "function",
+                        ["function"] = new JsonObject
+                        {
+                            ["name"] = tc.Function.Name,
+                            ["arguments"] = tc.Function.Arguments
+                        }
+                    });
+                }
+                obj["tool_calls"] = tcArray;
+            }
+            else
+            {
+                obj["content"] = msg.Content;
+            }
+
+            array.Add(obj);
+        }
+        return array;
+    }
+
+    private static ChatResponse ParseOpenAiResponse(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        var choice = root.GetProperty("choices")[0];
+        var message = choice.GetProperty("message");
+
+        var result = new ChatResponse
+        {
+            FinishReason = choice.TryGetProperty("finish_reason", out var fr) ? fr.GetString() : null,
+            Content = message.TryGetProperty("content", out var c) && c.ValueKind == JsonValueKind.String
+                ? c.GetString() ?? ""
+                : ""
+        };
+
+        // Parse tool calls
+        if (message.TryGetProperty("tool_calls", out var toolCalls) && toolCalls.ValueKind == JsonValueKind.Array)
+        {
+            result.ToolCalls = [];
+            foreach (var tc in toolCalls.EnumerateArray())
+            {
+                var fn = tc.GetProperty("function");
+                result.ToolCalls.Add(new ToolCall
+                {
+                    Id = tc.GetProperty("id").GetString() ?? "",
+                    Type = "function",
+                    Function = new ToolCallFunction
+                    {
+                        Name = fn.GetProperty("name").GetString() ?? "",
+                        Arguments = fn.GetProperty("arguments").GetString() ?? "{}"
+                    }
+                });
+            }
+        }
+
+        // Parse usage
+        if (root.TryGetProperty("usage", out var usage))
+        {
+            result.Usage = new TokenUsage
+            {
+                PromptTokens = usage.TryGetProperty("prompt_tokens", out var pt) ? pt.GetInt32() : 0,
+                CompletionTokens = usage.TryGetProperty("completion_tokens", out var ct2) ? ct2.GetInt32() : 0
+            };
+        }
+
+        return result;
+    }
+
+    // ─── Anthropic path ─────────────────────────────────────────────────────
+
+    private async Task<ChatResponse> AnthropicCompleteAsync(
+        List<ChatMessage> messages,
+        ModelProviderConfig provider,
+        List<ToolDefinition>? tools,
+        CancellationToken ct)
+    {
+        var baseUrl = provider.BaseUrl.TrimEnd('/');
+        var url = $"{baseUrl}/v1/messages";
+
+        // Separate system message from conversation
+        string? systemPrompt = null;
+        var conversationMessages = new List<ChatMessage>();
+        foreach (var msg in messages)
+        {
+            if (msg.Role == "system")
+            {
+                systemPrompt = (systemPrompt == null) ? msg.Content : $"{systemPrompt}\n\n{msg.Content}";
+            }
+            else
+            {
+                conversationMessages.Add(msg);
+            }
+        }
+
+        var body = new JsonObject
+        {
+            ["model"] = provider.ModelId,
+            ["max_tokens"] = provider.MaxTokens,
+            ["temperature"] = provider.Temperature,
+            ["messages"] = SerializeAnthropicMessages(conversationMessages)
+        };
+
+        if (systemPrompt != null)
+        {
+            body["system"] = systemPrompt;
+        }
+
+        if (tools is { Count: > 0 })
+        {
+            body["tools"] = SerializeAnthropicTools(tools);
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+        request.Headers.Add("x-api-key", provider.ApiKey);
+        request.Headers.Add("anthropic-version", "2023-06-01");
+        request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+
+        using var response = await _httpClient.SendAsync(request, ct);
+        var responseBody = await response.Content.ReadAsStringAsync(ct);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            var safeBody = responseBody.Length > 500 ? responseBody[..500] + "..." : responseBody;
+            throw new HttpRequestException(
+                $"Anthropic API error {(int)response.StatusCode}: {safeBody}");
+        }
+
+        return ParseAnthropicResponse(responseBody);
+    }
+
+    private static JsonArray SerializeAnthropicMessages(List<ChatMessage> messages)
+    {
+        var array = new JsonArray();
+        foreach (var msg in messages)
+        {
+            if (msg.Role == "tool")
+            {
+                // Anthropic uses tool_result content blocks
+                array.Add(new JsonObject
+                {
+                    ["role"] = "user",
+                    ["content"] = new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["type"] = "tool_result",
+                            ["tool_use_id"] = msg.ToolCallId,
+                            ["content"] = msg.Content
+                        }
+                    }
+                });
+            }
+            else if (msg.Role == "assistant" && msg.ToolCalls is { Count: > 0 })
+            {
+                // Assistant message with tool_use blocks
+                var contentBlocks = new JsonArray();
+                if (!string.IsNullOrEmpty(msg.Content))
+                {
+                    contentBlocks.Add(new JsonObject
+                    {
+                        ["type"] = "text",
+                        ["text"] = msg.Content
+                    });
+                }
+                foreach (var tc in msg.ToolCalls)
+                {
+                    contentBlocks.Add(new JsonObject
+                    {
+                        ["type"] = "tool_use",
+                        ["id"] = tc.Id,
+                        ["name"] = tc.Function.Name,
+                        ["input"] = JsonNode.Parse(tc.Function.Arguments) ?? new JsonObject()
+                    });
+                }
+                array.Add(new JsonObject
+                {
+                    ["role"] = "assistant",
+                    ["content"] = contentBlocks
+                });
+            }
+            else
+            {
+                array.Add(new JsonObject
+                {
+                    ["role"] = msg.Role,
+                    ["content"] = msg.Content
+                });
+            }
+        }
+        return array;
+    }
+
+    private static JsonArray SerializeAnthropicTools(List<ToolDefinition> tools)
+    {
+        var array = new JsonArray();
+        foreach (var tool in tools)
+        {
+            var obj = new JsonObject
+            {
+                ["name"] = tool.Function.Name,
+                ["description"] = tool.Function.Description
+            };
+            if (tool.Function.Parameters.HasValue)
+            {
+                obj["input_schema"] = JsonNode.Parse(tool.Function.Parameters.Value.GetRawText());
+            }
+            else
+            {
+                obj["input_schema"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() };
+            }
+            array.Add(obj);
+        }
+        return array;
+    }
+
+    private static ChatResponse ParseAnthropicResponse(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        var result = new ChatResponse
+        {
+            FinishReason = root.TryGetProperty("stop_reason", out var sr) ? sr.GetString() : null
+        };
+
+        // Parse content blocks
+        if (root.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+        {
+            var textParts = new List<string>();
+            var toolCalls = new List<ToolCall>();
+
+            foreach (var block in content.EnumerateArray())
+            {
+                var blockType = block.GetProperty("type").GetString();
+                switch (blockType)
+                {
+                    case "text":
+                        if (block.TryGetProperty("text", out var text))
+                        {
+                            textParts.Add(text.GetString() ?? "");
+                        }
+                        break;
+                    case "tool_use":
+                        toolCalls.Add(new ToolCall
+                        {
+                            Id = block.GetProperty("id").GetString() ?? "",
+                            Type = "function",
+                            Function = new ToolCallFunction
+                            {
+                                Name = block.GetProperty("name").GetString() ?? "",
+                                Arguments = block.TryGetProperty("input", out var input)
+                                    ? input.GetRawText()
+                                    : "{}"
+                            }
+                        });
+                        break;
+                }
+            }
+
+            result.Content = string.Join("", textParts);
+            if (toolCalls.Count > 0) result.ToolCalls = toolCalls;
+        }
+
+        // Parse usage
+        if (root.TryGetProperty("usage", out var usage))
+        {
+            result.Usage = new TokenUsage
+            {
+                PromptTokens = usage.TryGetProperty("input_tokens", out var it) ? it.GetInt32() : 0,
+                CompletionTokens = usage.TryGetProperty("output_tokens", out var ot) ? ot.GetInt32() : 0
+            };
+        }
+
+        return result;
+    }
+
+    public void Dispose()
+    {
+        _httpClient.Dispose();
+    }
+}

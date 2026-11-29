@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>OpenCodeReview</RootNamespace>
+    <AssemblyName>grimlens</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Config\Templates\scan_template.json" />
+    <EmbeddedResource Include="Config\Rules\RuleDocs\*.md" />
+    <EmbeddedResource Include="Scanner\patterns.json" />
+  </ItemGroup>
+
+</Project>

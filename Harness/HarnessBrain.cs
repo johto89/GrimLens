@@ -1,0 +1,591 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using OpenCodeReview.Harness.Core;
+using OpenCodeReview.Harness.Models;
+using OpenCodeReview.Harness.Surface;
+using OpenCodeReview.Graph.Core;
+using OpenCodeReview.Graph.CodeGraph;
+using OpenCodeReview.Graph.Algorithms;
+using OpenCodeReview.Graph.DataFlow;
+using OpenCodeReview.Tools.External;
+using OpenCodeReview.Services;
+using OpenCodeReview.Models;
+using OpenCodeReview.Tools;
+
+namespace OpenCodeReview.Harness;
+
+/// <summary>
+/// HarnessBrain — the main orchestrator that replaces/augments the flat ScanAgent pipeline.
+///
+/// Pipeline: Enumerate → Graph Build → Static Analysis (Semgrep/CodeQL) → LLM Review → Dedup → Summary
+///
+/// Each phase is a node in the HarnessTree. The brain decomposes the work into
+/// a tree of tasks, tracks progress via the Ledger, selects tools via SurfaceRegistry,
+/// and learns from results via ExperienceLibrary.
+/// </summary>
+public sealed class HarnessBrain
+{
+    private readonly UnifiedChatClient _chatClient;
+    private readonly ModelProviderConfig _provider;
+    private readonly SurfaceRegistry _surfaces;
+    private readonly HarnessTree _tree;
+    private readonly Ledger _ledger;
+    private readonly ExperienceLibrary _experience;
+    private readonly PromptPack _prompts;
+    private readonly IGraphStore _graphStore;
+    private readonly CodeGraphBuilder _graphBuilder;
+    private readonly BacktrackingFlowService _flowService;
+    private readonly ScanOptions _options;
+
+    // External tools (nullable — may not be installed)
+    private readonly SemgrepTool? _semgrep;
+    private readonly CodeqlTool? _codeql;
+
+    // Graphiti adapter (nullable — optional persistent graph backend)
+    private readonly GraphitiStore? _graphiti;
+
+    public HarnessBrain(
+        UnifiedChatClient chatClient,
+        ModelProviderConfig provider,
+        ScanOptions options,
+        PromptPack? prompts = null,
+        IGraphStore? graphStore = null)
+    {
+        _chatClient = chatClient;
+        _provider = provider;
+        _options = options;
+        _prompts = prompts ?? DefaultPromptPack.Create();
+        _tree = new HarnessTree();
+        _ledger = new Ledger();
+        _experience = new ExperienceLibrary();
+        _surfaces = new SurfaceRegistry();
+
+        // Graph backend: Graphiti (neo4j) if provided, otherwise in-memory
+        if (graphStore is GraphitiStore graphiti)
+        {
+            _graphiti = graphiti;
+            _graphStore = graphiti;
+        }
+        else
+        {
+            _graphStore = graphStore ?? new InMemoryGraphStore();
+        }
+        _graphBuilder = new CodeGraphBuilder(_graphStore);
+        _flowService = new BacktrackingFlowService();
+
+        // Register built-in surfaces
+        RegisterBuiltInSurfaces();
+
+        // Try to register external tools
+        _semgrep = TryInitSemgrep();
+        _codeql = TryInitCodeql();
+    }
+
+    // ── Public API ──────────────────────────────────────────────────────
+
+    /// <summary>Run the full harness pipeline on a target path.</summary>
+    public async Task<HarnessScanResult> RunAsync(string targetPath, CancellationToken ct = default)
+    {
+        var sw = Stopwatch.StartNew();
+        var result = new HarnessScanResult();
+
+        // ── Phase 0: Setup ──────────────────────────────────────────────
+        var root = _tree.CreateRoot($"GrimLens scan: {Path.GetFileName(targetPath)}");
+        _ledger.RecordTaskStart(root.Id);
+
+        // ── Phase 1: Enumerate files ────────────────────────────────────
+        var enumerateNode = _tree.AddChild(root.Id, "Enumerate source files", TaskPriority.High, "enumerate");
+        _ledger.RecordTaskStart(enumerateNode.Id);
+
+        var files = EnumerateFiles(targetPath);
+        result.FilesScanned = files.Count;
+
+        _tree.MarkCompleted(enumerateNode.Id);
+        _ledger.RecordTaskComplete(enumerateNode.Id, $"Found {files.Count} files");
+
+        if (files.Count == 0)
+        {
+            _tree.MarkCompleted(root.Id);
+            sw.Stop();
+            result.Duration = sw.Elapsed;
+            return result;
+        }
+
+        // ── Phase 2: Build code graph ───────────────────────────────────
+        var graphNode = _tree.AddChild(root.Id, "Build code knowledge graph", TaskPriority.Normal, "graph");
+        _ledger.RecordTaskStart(graphNode.Id);
+
+        GraphBuildStats? graphStats = null;
+        try
+        {
+            graphStats = await _graphBuilder.BuildFromDirectoryAsync(targetPath, ct);
+            result.GraphStats = $"{graphStats.NodesCreated} nodes, {graphStats.EdgesCreated} edges";
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[graph] Build failed: {ex.Message}");
+        }
+
+        _tree.MarkCompleted(graphNode.Id);
+        _ledger.RecordTaskComplete(graphNode.Id, result.GraphStats ?? "skipped");
+
+        // ── Phase 3: Static analysis (Semgrep + CodeQL) ─────────────────
+        var staticNode = _tree.AddChild(root.Id, "Static analysis (SAST tools)", TaskPriority.High, "static");
+        _ledger.RecordTaskStart(staticNode.Id);
+
+        var staticFindings = new ConcurrentBag<TaskFinding>();
+
+        // Semgrep (fast, run on everything)
+        if (_semgrep != null && _surfaces.Get("semgrep")?.IsAvailable == true)
+        {
+            var semgrepTask = _tree.AddChild(staticNode.Id, "Semgrep scan", TaskPriority.High, "semgrep");
+            _ledger.RecordTaskStart(semgrepTask.Id);
+
+            try
+            {
+                var findings = await _semgrep.ScanAsync(targetPath, ct: ct);
+                foreach (var f in findings) staticFindings.Add(f);
+                result.SemgrepFindings = findings.Count;
+
+                _tree.MarkCompleted(semgrepTask.Id, findings.Select(f => f).ToList());
+                _ledger.RecordTaskComplete(semgrepTask.Id, $"{findings.Count} findings");
+            }
+            catch (Exception ex)
+            {
+                _tree.MarkFailed(semgrepTask.Id);
+                _ledger.RecordTaskFailed(semgrepTask.Id, ex.Message);
+            }
+        }
+
+        // CodeQL (deep, only on critical files or if specifically requested)
+        if (_codeql != null && _surfaces.Get("codeql")?.IsAvailable == true && _options.UseCodeql)
+        {
+            var codeqlTask = _tree.AddChild(staticNode.Id, "CodeQL analysis", TaskPriority.Normal, "codeql");
+            _ledger.RecordTaskStart(codeqlTask.Id);
+
+            try
+            {
+                // Detect primary language
+                var primaryLang = DetectPrimaryLanguage(files);
+                if (primaryLang != null)
+                {
+                    var findings = await _codeql.ScanAsync(targetPath, primaryLang, ct: ct);
+                    foreach (var f in findings) staticFindings.Add(f);
+                    result.CodeqlFindings = findings.Count;
+
+                    _tree.MarkCompleted(codeqlTask.Id, findings.Select(f => f).ToList());
+                    _ledger.RecordTaskComplete(codeqlTask.Id, $"{findings.Count} findings");
+                }
+                else
+                {
+                    _tree.MarkSkipped(codeqlTask.Id);
+                    _ledger.RecordTaskSkipped(codeqlTask.Id, "language not supported");
+                }
+            }
+            catch (Exception ex)
+            {
+                _tree.MarkFailed(codeqlTask.Id);
+                _ledger.RecordTaskFailed(codeqlTask.Id, ex.Message);
+            }
+        }
+
+        _tree.MarkCompleted(staticNode.Id);
+        _ledger.RecordTaskComplete(staticNode.Id, $"{staticFindings.Count} total SAST findings");
+
+        // ── Phase 4: LLM-powered review ─────────────────────────────────
+        var llmNode = _tree.AddChild(root.Id, "LLM code review", TaskPriority.High, "llm");
+        _ledger.RecordTaskStart(llmNode.Id);
+
+        var llmFindings = new ConcurrentBag<TaskFinding>();
+
+        // Create per-file review tasks
+        foreach (var file in files)
+        {
+            if (ct.IsCancellationRequested) break;
+
+            var relPath = Path.GetRelativePath(targetPath, file);
+            var priority = DetermineFilePriority(file, relPath);
+            var fileTask = _tree.AddChild(llmNode.Id, $"Review: {relPath}", priority, "llm");
+
+            _ledger.RecordTaskStart(fileTask.Id);
+
+            try
+            {
+                var findings = await ReviewFileWithLlmAsync(file, relPath, targetPath,
+                    staticFindings.Where(f => f.FilePath == relPath || f.FilePath == file).ToList(),
+                    ct);
+
+                foreach (var f in findings) llmFindings.Add(f);
+
+                _tree.MarkCompleted(fileTask.Id, findings);
+                _ledger.RecordTaskComplete(fileTask.Id, $"{findings.Count} findings");
+
+                // Record experience
+                var lang = Path.GetExtension(file).TrimStart('.').ToLowerInvariant();
+                var fileSize = new FileInfo(file).Length;
+                _experience.RecordExperience(new ExperienceRecord
+                {
+                    TargetLanguage = lang,
+                    FileSizeCategory = fileSize < 5000 ? "small" : fileSize < 50000 ? "medium" : "large",
+                    EffectiveTools = new List<string> { "llm_review" },
+                    CommonVulnTypes = findings.Select(f => f.Category).Distinct().ToList(),
+                    AvgConfidence = findings.Count > 0 ? findings.Average(f => f.Confidence) : 0,
+                    AvgDuration = 0 // tracked separately
+                });
+            }
+            catch (Exception ex)
+            {
+                _tree.MarkFailed(fileTask.Id);
+                _ledger.RecordTaskFailed(fileTask.Id, ex.Message);
+            }
+        }
+
+        _tree.MarkCompleted(llmNode.Id);
+        _ledger.RecordTaskComplete(llmNode.Id, $"{llmFindings.Count} LLM findings");
+
+        // ── Phase 5: Deduplication ──────────────────────────────────────
+        var dedupNode = _tree.AddChild(root.Id, "Deduplicate findings", TaskPriority.Normal, "dedup");
+        _ledger.RecordTaskStart(dedupNode.Id);
+
+        var allFindings = staticFindings.Concat(llmFindings).ToList();
+        var deduplicated = DeduplicateFindings(allFindings);
+
+        result.TotalFindings = deduplicated.Count;
+        result.Findings = deduplicated;
+
+        _tree.MarkCompleted(dedupNode.Id);
+        _ledger.RecordTaskComplete(dedupNode.Id, $"{allFindings.Count} → {deduplicated.Count} after dedup");
+
+        // ── Phase 6: Summary ────────────────────────────────────────────
+        var summaryNode = _tree.AddChild(root.Id, "Generate summary", TaskPriority.Normal, "summary");
+        _ledger.RecordTaskStart(summaryNode.Id);
+
+        result.Summary = await GenerateSummaryAsync(deduplicated, result, ct);
+
+        _tree.MarkCompleted(summaryNode.Id);
+        _ledger.RecordTaskComplete(summaryNode.Id, "done");
+
+        // ── Finalize ────────────────────────────────────────────────────
+        _tree.MarkCompleted(root.Id);
+        _ledger.RecordTaskComplete(root.Id, $"Scan complete: {deduplicated.Count} findings");
+
+        sw.Stop();
+        result.Duration = sw.Elapsed;
+        result.TokenUsage = _tree.GetTotalTokenUsage();
+        result.LedgerSummary = _ledger.GetProgressSummary();
+        result.ToolsUsed = _surfaces.GetAvailable().Select(s => s.Name).ToList();
+
+        return result;
+    }
+
+    // ── LLM Review ──────────────────────────────────────────────────────
+
+    private async Task<List<TaskFinding>> ReviewFileWithLlmAsync(
+        string filePath, string relPath, string rootPath,
+        List<TaskFinding> priorFindings,
+        CancellationToken ct)
+    {
+        var findings = new List<TaskFinding>();
+
+        // Build context: file content + graph context + prior SAST findings
+        var content = await File.ReadAllTextAsync(filePath, ct);
+        if (content.Length > 100_000) // truncate very large files
+            content = content[..100_000] + "\n... (truncated)";
+
+        var contextParts = new List<string>();
+
+        // Graph context
+        var graphCtx = _graphBuilder.GetFileContextForLlm(filePath);
+        if (!graphCtx.StartsWith("No graph data"))
+            contextParts.Add(graphCtx);
+
+        // Prior SAST findings
+        if (priorFindings.Count > 0)
+        {
+            var sarifCtx = "## Prior SAST Findings (verify these):\n" +
+                string.Join("\n", priorFindings.Select(f =>
+                    $"- [{f.Severity}] L{f.LineNumber}: {f.Message} (rule: {f.RuleId}, tool: {f.SourceTool})"));
+            contextParts.Add(sarifCtx);
+        }
+
+        // Experience hints
+        var lang = Path.GetExtension(filePath).TrimStart('.');
+        var commonVulns = _experience.GetCommonVulnTypes(lang);
+        if (commonVulns.Count > 0)
+        {
+            contextParts.Add($"## Common vuln types for .{lang}: {string.Join(", ", commonVulns)}");
+        }
+
+        var contextBlock = contextParts.Count > 0
+            ? "\n\n---\n" + string.Join("\n\n", contextParts) + "\n---\n"
+            : "";
+
+        // Build messages
+        var messages = new List<ChatMessage>
+        {
+            new() { Role = "system", Content = _prompts.ReviewSystemPrompt },
+            new()
+            {
+                Role = "user",
+                Content = $"Review this file for security vulnerabilities:\n\nFile: {relPath}\n\n```\n{content}\n```{contextBlock}"
+            }
+        };
+
+        // Tool-use loop (same pattern as existing ScanAgent but with harness integration)
+        var toolDefs = ToolDefinitions.All;
+        var collector = new CommentCollector();
+        int maxRounds = 15;
+
+        for (int round = 0; round < maxRounds; round++)
+        {
+            if (ct.IsCancellationRequested) break;
+
+            var response = await _chatClient.CompleteAsync(messages, _provider, toolDefs, ct);
+            messages.Add(new ChatMessage { Role = "assistant", Content = response.Content, ToolCalls = response.ToolCalls });
+
+            if (response.ToolCalls == null || response.ToolCalls.Count == 0)
+                break;
+
+            foreach (var call in response.ToolCalls)
+            {
+                var toolResult = ToolExecutor.Execute(call.Name, call.Arguments, rootPath, collector);
+                messages.Add(new ChatMessage { Role = "tool", ToolCallId = call.Id, Content = toolResult });
+
+                if (call.Name == "task_done") goto DoneReview;
+            }
+        }
+        DoneReview:
+
+        // Convert collected comments to TaskFindings
+        foreach (var comment in collector.GetAll())
+        {
+            findings.Add(new TaskFinding
+            {
+                Id = Guid.NewGuid().ToString("N")[..12],
+                FilePath = relPath,
+                LineNumber = comment.LineNumber,
+                EndLineNumber = comment.EndLineNumber,
+                Severity = comment.Severity,
+                Category = comment.Category ?? "general",
+                Message = comment.Body,
+                DetectionMethod = "llm_review",
+                Confidence = 0.75f,
+                SourceTool = "grimlens-llm"
+            });
+        }
+
+        return findings;
+    }
+
+    // ── Summary generation ──────────────────────────────────────────────
+
+    private async Task<string> GenerateSummaryAsync(
+        List<TaskFinding> findings, HarnessScanResult result, CancellationToken ct)
+    {
+        var findingSummary = string.Join("\n", findings.Take(50).Select(f =>
+            $"[{f.Severity}] {f.FilePath}:L{f.LineNumber} — {f.Message} (tool: {f.SourceTool})"));
+
+        var messages = new List<ChatMessage>
+        {
+            new() { Role = "system", Content = _prompts.SummarySystemPrompt },
+            new()
+            {
+                Role = "user",
+                Content = $"""
+                    Generate security audit summary.
+
+                    Stats:
+                    - Files scanned: {result.FilesScanned}
+                    - Total findings: {findings.Count}
+                    - By severity: {string.Join(", ", findings.GroupBy(f => f.Severity).Select(g => $"{g.Key}: {g.Count()}"))}
+                    - Tools used: {string.Join(", ", result.ToolsUsed)}
+                    - Graph: {result.GraphStats ?? "not built"}
+
+                    Findings:
+                    {findingSummary}
+                    """
+            }
+        };
+
+        var response = await _chatClient.CompleteAsync(messages, _provider, ct: ct);
+        return response.Content ?? "";
+    }
+
+    // ── Deduplication ───────────────────────────────────────────────────
+
+    private static List<TaskFinding> DeduplicateFindings(List<TaskFinding> findings)
+    {
+        var seen = new HashSet<string>();
+        var result = new List<TaskFinding>();
+
+        // Sort: higher confidence first, so we keep the best version
+        var sorted = findings.OrderByDescending(f => f.Confidence).ToList();
+
+        foreach (var finding in sorted)
+        {
+            // Key: file + line range + category
+            var key = $"{finding.FilePath}:{finding.LineNumber}-{finding.EndLineNumber}:{finding.Category}";
+            if (seen.Add(key))
+            {
+                result.Add(finding);
+            }
+        }
+
+        // Sort output by severity
+        var severityOrder = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["critical"] = 0, ["high"] = 1, ["medium"] = 2, ["low"] = 3, ["info"] = 4
+        };
+
+        return result
+            .OrderBy(f => severityOrder.GetValueOrDefault(f.Severity, 5))
+            .ThenBy(f => f.FilePath)
+            .ThenBy(f => f.LineNumber)
+            .ToList();
+    }
+
+    // ── File enumeration ────────────────────────────────────────────────
+
+    private List<string> EnumerateFiles(string targetPath)
+    {
+        if (File.Exists(targetPath))
+            return new List<string> { targetPath };
+
+        if (!Directory.Exists(targetPath))
+            return new List<string>();
+
+        return Directory.EnumerateFiles(targetPath, "*", new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true,
+            MaxRecursionDepth = 15
+        })
+        .Where(f => Config.AllowedExtensions.Contains(Path.GetExtension(f).ToLowerInvariant()))
+        .Where(f =>
+        {
+            var rel = Path.GetRelativePath(targetPath, f);
+            return !Config.ExcludePatterns.IsExcluded(rel);
+        })
+        .ToList();
+    }
+
+    // ── Priority determination ──────────────────────────────────────────
+
+    private TaskPriority DetermineFilePriority(string filePath, string relPath)
+    {
+        var lower = relPath.ToLowerInvariant();
+
+        // Critical: auth, payment, crypto, admin, smart contracts
+        if (lower.Contains("auth") || lower.Contains("login") || lower.Contains("password") ||
+            lower.Contains("payment") || lower.Contains("crypto") || lower.Contains("admin") ||
+            lower.Contains("token") || lower.Contains("session") || lower.Contains("secret") ||
+            Path.GetExtension(filePath).Equals(".sol", StringComparison.OrdinalIgnoreCase))
+            return TaskPriority.Critical;
+
+        // High: controllers, API endpoints, middleware, config
+        if (lower.Contains("controller") || lower.Contains("api") || lower.Contains("route") ||
+            lower.Contains("middleware") || lower.Contains("handler") || lower.Contains("config") ||
+            lower.Contains("security") || lower.Contains("filter"))
+            return TaskPriority.High;
+
+        // High: graph centrality — files with high-degree functions
+        var fileNodes = _graphStore.GetNodesByFile(filePath).ToList();
+        if (fileNodes.Any(n => _graphStore.GetInDegree(n.Id) > 5))
+            return TaskPriority.High;
+
+        // Normal: everything else
+        return TaskPriority.Normal;
+    }
+
+    // ── Language detection ───────────────────────────────────────────────
+
+    private static string? DetectPrimaryLanguage(List<string> files)
+    {
+        var langCounts = files
+            .Select(f => CodeqlTool.DetectLanguage(f))
+            .Where(l => l != null)
+            .GroupBy(l => l!)
+            .OrderByDescending(g => g.Count())
+            .FirstOrDefault();
+
+        return langCounts?.Key;
+    }
+
+    // ── Surface registration ────────────────────────────────────────────
+
+    private void RegisterBuiltInSurfaces()
+    {
+        _surfaces.Register(new SurfaceSpec
+        {
+            Name = "llm_review",
+            Description = "LLM-powered code review using tool-use loop",
+            RequiresExternalBinary = false,
+            IsAvailable = true,
+            SupportedExtensions = new HashSet<string>(Config.AllowedExtensions, StringComparer.OrdinalIgnoreCase),
+            MaxConcurrency = 3,
+            Timeout = TimeSpan.FromSeconds(60),
+            CostWeight = 0.5f
+        });
+
+        _surfaces.Register(new SurfaceSpec
+        {
+            Name = "dataflow",
+            Description = "Taint analysis — backtracking from sinks to sources",
+            RequiresExternalBinary = false,
+            IsAvailable = true,
+            SupportedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".php", ".java", ".cs", ".py", ".rb", ".js", ".ts", ".go", ".rs" },
+            MaxConcurrency = 4,
+            Timeout = TimeSpan.FromSeconds(30),
+            CostWeight = 0.2f
+        });
+
+        _surfaces.Register(new SurfaceSpec
+        {
+            Name = "graph",
+            Description = "Code knowledge graph — structural analysis",
+            RequiresExternalBinary = false,
+            IsAvailable = true,
+            SupportedExtensions = new HashSet<string>(Config.AllowedExtensions, StringComparer.OrdinalIgnoreCase),
+            MaxConcurrency = 1,
+            Timeout = TimeSpan.FromSeconds(60),
+            CostWeight = 0.1f
+        });
+    }
+
+    private SemgrepTool? TryInitSemgrep()
+    {
+        var tool = new SemgrepTool();
+        var surface = SemgrepTool.CreateSurface();
+        surface.IsAvailable = tool.IsAvailable();
+        _surfaces.Register(surface);
+
+        return surface.IsAvailable ? tool : null;
+    }
+
+    private CodeqlTool? TryInitCodeql()
+    {
+        var tool = new CodeqlTool();
+        var surface = CodeqlTool.CreateSurface();
+        surface.IsAvailable = tool.IsAvailable();
+        _surfaces.Register(surface);
+
+        return surface.IsAvailable ? tool : null;
+    }
+}
+
+// ── Result model ────────────────────────────────────────────────────────
+
+public sealed class HarnessScanResult
+{
+    public int FilesScanned { get; set; }
+    public int TotalFindings { get; set; }
+    public int SemgrepFindings { get; set; }
+    public int CodeqlFindings { get; set; }
+    public List<TaskFinding> Findings { get; set; } = new();
+    public string Summary { get; set; } = "";
+    public string? GraphStats { get; set; }
+    public TimeSpan Duration { get; set; }
+    public TokenUsageRecord? TokenUsage { get; set; }
+    public string LedgerSummary { get; set; } = "";
+    public List<string> ToolsUsed { get; set; } = new();
+}
