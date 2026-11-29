@@ -4,6 +4,7 @@ using OpenCodeReview.Models;
 using OpenCodeReview.Services;
 using OpenCodeReview.Scanner;
 using OpenCodeReview.Scanner.Agent;
+using OpenCodeReview.Scanner.Models;
 using OpenCodeReview.Scanner.Report;
 
 namespace OpenCodeReview.Cli;

@@ -71,7 +71,7 @@ public sealed class InMemoryGraphStore : IGraphStore
     // ── Adjacency queries ───────────────────────────────────────────────
 
     /// <summary>Get all outgoing edges from a node.</summary>
-    public IReadOnlyList<GraphEdge> GetOutgoingEdges(string nodeId)
+    public IEnumerable<GraphEdge> GetOutgoingEdges(string nodeId)
     {
         if (!_outgoing.TryGetValue(nodeId, out var edgeIds))
             return Array.Empty<GraphEdge>();
@@ -85,7 +85,7 @@ public sealed class InMemoryGraphStore : IGraphStore
     }
 
     /// <summary>Get all incoming edges to a node.</summary>
-    public IReadOnlyList<GraphEdge> GetIncomingEdges(string nodeId)
+    public IEnumerable<GraphEdge> GetIncomingEdges(string nodeId)
     {
         if (!_incoming.TryGetValue(nodeId, out var edgeIds))
             return Array.Empty<GraphEdge>();
