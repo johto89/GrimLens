@@ -9,6 +9,8 @@ using OpenCodeReview.Graph.Algorithms;
 using OpenCodeReview.Graph.DataFlow;
 using OpenCodeReview.Tools.External;
 using OpenCodeReview.Scanner.Tools;
+using OpenCodeReview.Scanner.Engine;
+using OpenCodeReview.Scanner.Core;
 using OpenCodeReview.Services;
 using OpenCodeReview.Models;
 using OpenCodeReview.Tools;
@@ -43,6 +45,13 @@ public sealed class HarnessBrain
     private readonly CodeqlTool? _codeql;
     private readonly RetireJsTool? _retireJs;
     private readonly DependencyCheckTool? _dependencyCheck;
+    private readonly VulnerabilityScanner _patternScanner;
+
+    // Tool availability flags (for report filtering)
+    public bool SemgrepAvailable => _semgrep != null;
+    public bool CodeqlAvailable => _codeql != null && _options.UseCodeql;
+    public bool RetireJsAvailable => _retireJs != null;
+    public bool DependencyCheckAvailable => _dependencyCheck != null;
 
     // Graphiti adapter (nullable — optional persistent graph backend)
     private readonly GraphitiStore? _graphiti;
@@ -84,6 +93,7 @@ public sealed class HarnessBrain
         _codeql = TryInitCodeql();
         _retireJs = TryInitRetireJs();
         _dependencyCheck = TryInitDependencyCheck();
+        _patternScanner = new VulnerabilityScanner(new PatternService(), _flowService);
     }
 
     // ── Public API ──────────────────────────────────────────────────────
@@ -92,7 +102,14 @@ public sealed class HarnessBrain
     public async Task<HarnessScanResult> RunAsync(string targetPath, CancellationToken ct = default)
     {
         var sw = Stopwatch.StartNew();
-        var result = new HarnessScanResult();
+        var result = new HarnessScanResult
+        {
+            SemgrepFindings = -1,
+            CodeqlFindings = -1,
+            RetireJsFindings = -1,
+            DependencyCheckFindings = -1,
+            PatternFindings = -1
+        };
 
         // ── Phase 0: Setup ──────────────────────────────────────────────
         var root = _tree.CreateRoot($"GrimLens scan: {Path.GetFileName(targetPath)}");
@@ -197,6 +214,28 @@ public sealed class HarnessBrain
             }
         }
 
+        // Pattern-based vulnerability scanner (built-in rules)
+        scanTasks.Add(Task.Run(async () =>
+        {
+            var patternService = new PatternService();
+            await patternService.LoadPatternsAsync();
+            var scanner = new VulnerabilityScanner(patternService, _flowService);
+            var res = await scanner.ScanDirectoryAsync(targetPath, _options.MaxConcurrency, ct);
+            return res.Vulnerabilities.Select(vr => new TaskFinding
+            {
+                Id = Guid.NewGuid().ToString("N")[..12],
+                FilePath = vr.FilePath,
+                LineNumber = vr.LineNumber,
+                Severity = vr.Severity,
+                Category = vr.Type,
+                Message = vr.Description,
+                DetectionMethod = "pattern",
+                Confidence = vr.Confidence,
+                SourceTool = "PatternScanner",
+                CodeSnippet = vr.CodeSnippet
+            }).ToList();
+        }, ct));
+
         try
         {
             var results = await Task.WhenAll(scanTasks);
@@ -204,10 +243,20 @@ public sealed class HarnessBrain
                 foreach (var f in r)
                     staticFindings.Add(f);
 
-            result.SemgrepFindings = staticFindings.Count(f =>
-                f.SourceTool.Equals("Semgrep", StringComparison.OrdinalIgnoreCase));
-            result.CodeqlFindings = staticFindings.Count(f =>
-                f.SourceTool.Equals("CodeQL", StringComparison.OrdinalIgnoreCase));
+            if (SemgrepAvailable)
+                result.SemgrepFindings = staticFindings.Count(f =>
+                    f.SourceTool.Equals("Semgrep", StringComparison.OrdinalIgnoreCase));
+            if (CodeqlAvailable)
+                result.CodeqlFindings = staticFindings.Count(f =>
+                    f.SourceTool.Equals("CodeQL", StringComparison.OrdinalIgnoreCase));
+            if (RetireJsAvailable)
+                result.RetireJsFindings = staticFindings.Count(f =>
+                    f.SourceTool.Equals("RetireJs", StringComparison.OrdinalIgnoreCase));
+            if (DependencyCheckAvailable)
+                result.DependencyCheckFindings = staticFindings.Count(f =>
+                    f.SourceTool.Equals("DependencyCheck", StringComparison.OrdinalIgnoreCase));
+            result.PatternFindings = staticFindings.Count(f =>
+                f.SourceTool.Equals("PatternScanner", StringComparison.OrdinalIgnoreCase));
         }
         catch (Exception ex)
         {
@@ -619,10 +668,14 @@ public sealed class HarnessScanResult
     public int TotalFindings { get; set; }
     public int SemgrepFindings { get; set; }
     public int CodeqlFindings { get; set; }
+    public int RetireJsFindings { get; set; }
+    public int DependencyCheckFindings { get; set; }
+    public int PatternFindings { get; set; }
     public List<TaskFinding> Findings { get; set; } = new();
     public string Summary { get; set; } = "";
     public string? GraphStats { get; set; }
     public TimeSpan Duration { get; set; }
+    public string? OutputDirectory { get; set; }
     public TokenUsageRecord? TokenUsage { get; set; }
     public string LedgerSummary { get; set; } = "";
     public List<string> ToolsUsed { get; set; } = new();

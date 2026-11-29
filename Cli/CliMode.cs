@@ -883,6 +883,7 @@ public static class CliMode
             UseCodeql = useCodeql,
             UseSemgrep = !noSemgrep,
             UseGraph = !noGraph,
+            UseDataFlow = !noDataflow,
             UseHarness = !legacyMode,
             OutputDirectory = outputDir,
             SkipNvdUpdate = skipNvdUpdate,
@@ -890,36 +891,7 @@ public static class CliMode
             MaxLlmRounds = _maxLlmRounds
         };
 
-        // Print scan config
-        Console.WriteLine();
-        Console.ForegroundColor = ConsoleColor.White;
-        Console.WriteLine($"  Target   : {fullPath}");
-        Console.Write($"  Pipeline : ");
-        if (legacyMode)
-        {
-            Console.ForegroundColor = ConsoleColor.DarkGray;
-            Console.WriteLine("Legacy (LLM-only)");
-        }
-        else
-        {
-            Console.ForegroundColor = ConsoleColor.Magenta;
-            Console.Write("Harness");
-            Console.ResetColor();
-
-            var features = new List<string>();
-            if (!noGraph) features.Add("Graph");
-            if (!noSemgrep) features.Add("Semgrep");
-            if (useCodeql) features.Add("CodeQL");
-            if (!noDataflow) features.Add("DataFlow");
-            features.Add("RetireJS");
-            features.Add("DepCheck");
-            features.Add("LLM");
-
-            Console.Write($" ({string.Join(" + ", features)})");
-            Console.WriteLine();
-        }
-        Console.ResetColor();
-        Console.WriteLine();
+        // Scan starts immediately; detailed config is shown in the final report.
 
         try
         {
@@ -1298,10 +1270,35 @@ public static class CliMode
         var brain = new HarnessBrain(chatClient, provider, options);
         var result = await brain.RunAsync(options.TargetPath, ct);
 
-        PrintHarnessResults(result);
+        // Generate JSON + HTML report
+        var outputDir = Path.GetFullPath(options.OutputDirectory);
+        var scannerReport = new OpenCodeReview.Scanner.Models.UnifiedScanReport
+        {
+            ScanDate = DateTime.UtcNow,
+            SourceDirectory = options.TargetPath,
+            TotalDuration = result.Duration,
+            TotalFilesScanned = result.FilesScanned,
+            Findings = result.Findings.Select(f => new OpenCodeReview.Scanner.Models.ScannerFinding
+            {
+                Source = f.SourceTool,
+                Title = f.Category,
+                Severity = f.Severity,
+                Description = f.Message,
+                FilePath = f.FilePath,
+                LineNumber = f.LineNumber,
+                CodeSnippet = f.CodeSnippet ?? "",
+                Confidence = f.Confidence,
+                RuleId = f.RuleId
+            }).ToList()
+        };
+
+        var (jsonPath, htmlPath) = ScannerReportGenerator.Generate(scannerReport, outputDir);
+        result.OutputDirectory = outputDir;
+
+        PrintHarnessResults(result, jsonPath, htmlPath);
     }
 
-    private static void PrintHarnessResults(HarnessScanResult result)
+    private static void PrintHarnessResults(HarnessScanResult result, string? jsonPath = null, string? htmlPath = null)
     {
         // ── Stats box ──
         Console.WriteLine();
@@ -1312,9 +1309,23 @@ public static class CliMode
         Console.ResetColor();
 
         WriteStatLine("Files scanned", $"{result.FilesScanned}", "Duration", $"{result.Duration.TotalSeconds:F1}s");
-        WriteStatLine("Total findings", $"{result.TotalFindings}", "Tools", string.Join(", ", result.ToolsUsed));
-        WriteStatLine("Semgrep", $"{result.SemgrepFindings}", "Graph", result.GraphStats ?? "off");
-        WriteStatLine("CodeQL", $"{result.CodeqlFindings}", "", "");
+        WriteStatLine("Total findings", $"{result.TotalFindings}", "Graph", result.GraphStats ?? "off");
+
+        if (result.SemgrepFindings >= 0)
+            WriteStatLine("Semgrep", $"{result.SemgrepFindings}", "LLM", $"{result.Findings.Count(f => f.DetectionMethod == "llm_review")}");
+        if (result.CodeqlFindings >= 0)
+            WriteStatLine("CodeQL", $"{result.CodeqlFindings}", "", "");
+        if (result.RetireJsFindings >= 0)
+            WriteStatLine("RetireJS", $"{result.RetireJsFindings}", "", "");
+        if (result.DependencyCheckFindings >= 0)
+            WriteStatLine("DepCheck", $"{result.DependencyCheckFindings}", "", "");
+        if (result.PatternFindings >= 0)
+            WriteStatLine("Pattern", $"{result.PatternFindings}", "", "");
+
+        if (!string.IsNullOrEmpty(jsonPath) || !string.IsNullOrEmpty(htmlPath))
+        {
+            WriteStatLine("JSON", jsonPath ?? "", "HTML", htmlPath ?? "");
+        }
 
         if (result.TokenUsage is { TotalTokens: > 0 })
             WriteStatLine("Tokens", $"{result.TokenUsage.TotalTokens:N0}", "", "");
