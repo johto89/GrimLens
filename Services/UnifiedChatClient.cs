@@ -754,6 +754,20 @@ public sealed class UnifiedChatClient : IChatClient, IDisposable
 
             if (root.TryGetProperty("text", out var textProp))
                 return textProp.GetString() ?? string.Empty;
+
+            // OpenCode returns an error object inside the response body
+            if (root.TryGetProperty("info", out var infoProp)
+                && infoProp.TryGetProperty("error", out var infoError))
+            {
+                throw new InvalidOperationException(
+                    "OpenCode model error: " + ExtractOpenCodeError(infoError));
+            }
+
+            if (root.TryGetProperty("error", out var errorProp))
+            {
+                throw new InvalidOperationException(
+                    "OpenCode model error: " + ExtractOpenCodeError(errorProp));
+            }
         }
         catch (JsonException)
         {
@@ -761,6 +775,24 @@ public sealed class UnifiedChatClient : IChatClient, IDisposable
         }
 
         return json.Length > 2000 ? json[..2000] + "..." : json;
+    }
+
+    private static string ExtractOpenCodeError(JsonElement errorElement)
+    {
+        if (errorElement.ValueKind == JsonValueKind.String)
+            return errorElement.GetString() ?? "unknown error";
+
+        if (errorElement.TryGetProperty("data", out var data)
+            && data.ValueKind == JsonValueKind.Object
+            && data.TryGetProperty("message", out var dataMessage))
+        {
+            return dataMessage.GetString() ?? "unknown error";
+        }
+
+        if (errorElement.TryGetProperty("message", out var msg))
+            return msg.GetString() ?? "unknown error";
+
+        return errorElement.GetRawText();
     }
 
     private static string Truncate(string value)
