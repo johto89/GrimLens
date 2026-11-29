@@ -313,6 +313,10 @@ public sealed class HarnessBrain
                 _tree.MarkCompleted(fileTask.Id, findings);
                 _ledger.RecordTaskComplete(fileTask.Id, $"{findings.Count} findings");
                 Progress?.Report($"  [{fileIndex}/{files.Count}] {relPath}: {findings.Count} LLM finding(s)");
+                foreach (var f in findings.Take(5))
+                {
+                    Progress?.Report($"    {f.Severity,-8} {f.FilePath}:{f.LineNumber} [{f.Category}] {TruncateLine(f.Message)}");
+                }
 
                 // Record experience
                 var lang = Path.GetExtension(file).TrimStart('.').ToLowerInvariant();
@@ -654,6 +658,10 @@ public sealed class HarnessBrain
         {
             var findings = await scan();
             Progress?.Report($"  {toolName}: {findings.Count} finding(s)");
+            foreach (var f in findings.Take(5))
+            {
+                Progress?.Report($"    {f.Severity,-8} {f.FilePath}:{f.LineNumber} [{f.Category}] {TruncateLine(f.Message)}");
+            }
             return findings;
         }
         catch (OperationCanceledException)
@@ -665,6 +673,12 @@ public sealed class HarnessBrain
             Progress?.Report($"  {toolName}: error {ex.Message}");
             return new List<TaskFinding>();
         }
+    }
+
+    private static string TruncateLine(string text)
+    {
+        text = text.Replace("\r", " ").Replace("\n", " ").Trim();
+        return text.Length > 100 ? text[..97] + "..." : text;
     }
 
     private SemgrepTool? TryInitSemgrep()
