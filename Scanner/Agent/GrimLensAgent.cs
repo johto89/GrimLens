@@ -105,7 +105,7 @@ public sealed class GrimLensAgent
             messages.Add(new AgentMessage
             {
                 Role = "assistant",
-                Content = response.TextContent,
+                Content = response.TextContent ?? "",
                 ToolCalls = response.ToolCalls
             });
 

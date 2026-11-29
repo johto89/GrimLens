@@ -327,14 +327,17 @@ public sealed class ModelProviderStore
 
             // Set restrictive permissions (owner-only) on Unix-like systems.
             // API keys are stored as plaintext; this reduces exposure from other local users.
-            try
+            if (!OperatingSystem.IsWindows())
             {
-                File.SetUnixFileMode(SettingsPath,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            }
-            catch (PlatformNotSupportedException)
-            {
-                // Windows: ACLs are inherited from user profile directory (acceptable).
+                try
+                {
+                    File.SetUnixFileMode(SettingsPath,
+                        UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
+                catch (PlatformNotSupportedException)
+                {
+                    // Non-Windows platforms that still do not support it are acceptable.
+                }
             }
         }
         catch (Exception ex)

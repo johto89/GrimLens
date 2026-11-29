@@ -253,12 +253,15 @@ public sealed class OAuthService : IDisposable
             File.Move(tmpPath, SubscriptionsPath, overwrite: true);
 
             // Restrictive file permissions — tokens are sensitive
-            try
+            if (!OperatingSystem.IsWindows())
             {
-                File.SetUnixFileMode(SubscriptionsPath,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                try
+                {
+                    File.SetUnixFileMode(SubscriptionsPath,
+                        UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                }
+                catch (PlatformNotSupportedException) { }
             }
-            catch (PlatformNotSupportedException) { }
         }
         catch (Exception ex)
         {

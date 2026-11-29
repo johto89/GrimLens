@@ -85,7 +85,7 @@ public static class SarifParser
                 Category = r.RuleId.Split('/').LastOrDefault() ?? r.RuleId,
                 RuleId = r.RuleId,
                 Message = r.Message,
-                CodeSnippet = r.Snippet,
+                CodeSnippet = r.Snippet ?? string.Empty,
                 DetectionMethod = $"sarif:{r.ToolName}",
                 Confidence = r.Level == "error" ? 0.95f : r.Level == "warning" ? 0.80f : 0.60f,
                 DataFlowTrace = r.CodeFlows?.Count > 0
