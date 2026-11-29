@@ -324,31 +324,32 @@ public sealed class ModelProviderStore
                     ModelId = "gpt-4o-mini", Group = "openai", Temperature = 0.2, MaxTokens = 4096 },
 
             // ── OpenCode Free (6 models — no API key needed) ────────────
+            // NOTE: opencode serve exposes /chat/completions directly (no /v1 prefix)
             new() { Name = "opencode/beam-free", Type = ProviderType.OpenCode,
-                    BaseUrl = "http://localhost:4096/v1", ModelId = "opencode/beam-free",
+                    BaseUrl = "http://localhost:4096", ModelId = "opencode/beam-free",
                     Group = "opencode-free", Enabled = true, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode/deepseek-free", Type = ProviderType.OpenCode,
-                    BaseUrl = "http://localhost:4096/v1", ModelId = "opencode/deepseek-v4.1-flash-free",
+                    BaseUrl = "http://localhost:4096", ModelId = "opencode/deepseek-v4.1-flash-free",
                     Group = "opencode-free", Enabled = true, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode/flint-free", Type = ProviderType.OpenCode,
-                    BaseUrl = "http://localhost:4096/v1", ModelId = "opencode/flint-40b-free",
+                    BaseUrl = "http://localhost:4096", ModelId = "opencode/flint-40b-free",
                     Group = "opencode-free", Enabled = true, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode/glm-free", Type = ProviderType.OpenCode,
-                    BaseUrl = "http://localhost:4096/v1", ModelId = "opencode/glm-5.3-flash-free",
+                    BaseUrl = "http://localhost:4096", ModelId = "opencode/glm-5.3-flash-free",
                     Group = "opencode-free", Enabled = true, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode/mimo-free", Type = ProviderType.OpenCode,
-                    BaseUrl = "http://localhost:4096/v1", ModelId = "opencode/mimo-v2.6-flash-free",
+                    BaseUrl = "http://localhost:4096", ModelId = "opencode/mimo-v2.6-flash-free",
                     Group = "opencode-free", Enabled = true, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode/nemotron-free", Type = ProviderType.OpenCode,
-                    BaseUrl = "http://localhost:4096/v1", ModelId = "opencode/nemotron-3.5-super-vl-free",
+                    BaseUrl = "http://localhost:4096", ModelId = "opencode/nemotron-3.5-super-vl-free",
                     Group = "opencode-free", Enabled = true, Temperature = 0.2, MaxTokens = 8192 },
 
             // ── OpenCode Local (codex/copilot fallback) ─────────────────
             new() { Name = "opencode/codex", Type = ProviderType.OpenCode,
-                    BaseUrl = "http://localhost:4096/v1", ModelId = "opencode/codex",
+                    BaseUrl = "http://localhost:4096", ModelId = "opencode/codex",
                     Group = "opencode-local", Enabled = true, Temperature = 0.2, MaxTokens = 8192 },
             new() { Name = "opencode/copilot", Type = ProviderType.OpenCode,
-                    BaseUrl = "http://localhost:4096/v1", ModelId = "opencode/copilot",
+                    BaseUrl = "http://localhost:4096", ModelId = "opencode/copilot",
                     Group = "opencode-local", Enabled = true, Temperature = 0.2, MaxTokens = 8192 },
 
             // ── OpenCode Go (16 models — requires opencode CLI auth) ────

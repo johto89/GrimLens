@@ -350,10 +350,8 @@ public static class CliMode
             ChatMessage.System(AgentSystemPrompt)
         };
 
-        PrintAgentHelp();
-
         Console.ForegroundColor = ConsoleColor.DarkGray;
-        Console.WriteLine("  Type a message to chat with GrimLens, or use /commands.");
+        Console.WriteLine("  Chat with GrimLens in natural language. Type /help for commands.");
         Console.WriteLine("  Example: \"scan the ./src directory for security issues\"");
         Console.ResetColor();
         Console.WriteLine();
