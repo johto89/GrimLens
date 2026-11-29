@@ -21,6 +21,17 @@ public static class CliMode
     private static int _maxLlmRounds = 3;
 
     private static CancellationTokenSource? _currentOperationCts;
+    private static readonly object _consoleLock = new();
+
+    private static void WriteProgress(string message)
+    {
+        lock (_consoleLock)
+        {
+            Console.ForegroundColor = ConsoleColor.DarkGray;
+            Console.WriteLine(message);
+            Console.ResetColor();
+        }
+    }
 
     public static bool TryCancelCurrentOperation()
     {
@@ -1287,7 +1298,10 @@ public static class CliMode
         ScanOptions options,
         CancellationToken ct)
     {
-        var brain = new HarnessBrain(chatClient, provider, options);
+        var brain = new HarnessBrain(chatClient, provider, options)
+        {
+            Progress = new Progress<string>(WriteProgress)
+        };
         var result = await brain.RunAsync(options.TargetPath, ct);
 
         // Generate JSON + HTML report

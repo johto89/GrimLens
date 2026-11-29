@@ -53,6 +53,9 @@ public sealed class HarnessBrain
     public bool RetireJsAvailable => _retireJs != null;
     public bool DependencyCheckAvailable => _dependencyCheck != null;
 
+    /// <summary>Optional progress sink used by CLI to show live tool completion.</summary>
+    public IProgress<string>? Progress { get; set; }
+
     // Graphiti adapter (nullable — optional persistent graph backend)
     private readonly GraphitiStore? _graphiti;
 
@@ -157,21 +160,24 @@ public sealed class HarnessBrain
 
         var staticFindings = new ConcurrentBag<TaskFinding>();
 
-        // Run all available static tools in parallel, then cross-check via LLM review.
-        Console.ForegroundColor = ConsoleColor.DarkGray;
-        Console.WriteLine("  Static analysis: Semgrep/CodeQL/RetireJS/DepCheck/Pattern...");
-        Console.ResetColor();
+        // Run all available static tools in parallel, then aggregate results.
+        var activeTools = new List<string> { "Pattern" };
+        if (SemgrepAvailable) activeTools.Add("Semgrep");
+        if (CodeqlAvailable) activeTools.Add("CodeQL");
+        if (RetireJsAvailable) activeTools.Add("RetireJS");
+        if (DependencyCheckAvailable) activeTools.Add("DepCheck");
+        Progress?.Report($"  Static analysis: {activeTools.Count} flow(s) → {string.Join(", ", activeTools)}");
 
         var scanTasks = new List<Task<List<TaskFinding>>>();
 
         if (_semgrep != null && _surfaces.Get("semgrep")?.IsAvailable == true)
         {
-            scanTasks.Add(_semgrep.ScanAsync(targetPath, ct: ct));
+            scanTasks.Add(RunToolAsync("Semgrep", () => _semgrep.ScanAsync(targetPath, ct: ct)));
         }
 
         if (_retireJs != null && _retireJs.IsAvailable())
         {
-            scanTasks.Add(Task.Run(async () =>
+            scanTasks.Add(RunToolAsync("RetireJS", async () =>
             {
                 var sf = await _retireJs.ScanAsync(targetPath, ct);
                 return sf.Select(f => new TaskFinding
@@ -186,12 +192,12 @@ public sealed class HarnessBrain
                     Confidence = f.Confidence,
                     SourceTool = "RetireJs"
                 }).ToList();
-            }, ct));
+            }));
         }
 
         if (_dependencyCheck != null && _dependencyCheck.IsAvailable())
         {
-            scanTasks.Add(Task.Run(async () =>
+            scanTasks.Add(RunToolAsync("DepCheck", async () =>
             {
                 var sf = await _dependencyCheck.ScanAsync(targetPath, ct);
                 return sf.Select(f => new TaskFinding
@@ -206,7 +212,7 @@ public sealed class HarnessBrain
                     Confidence = f.Confidence,
                     SourceTool = "DependencyCheck"
                 }).ToList();
-            }, ct));
+            }));
         }
 
         if (_codeql != null && _surfaces.Get("codeql")?.IsAvailable == true && _options.UseCodeql)
@@ -214,12 +220,12 @@ public sealed class HarnessBrain
             var primaryLang = DetectPrimaryLanguage(files);
             if (primaryLang != null)
             {
-                scanTasks.Add(_codeql.ScanAsync(targetPath, primaryLang, ct: ct));
+                scanTasks.Add(RunToolAsync("CodeQL", () => _codeql.ScanAsync(targetPath, primaryLang, ct: ct)));
             }
         }
 
         // Pattern-based vulnerability scanner (built-in rules)
-        scanTasks.Add(Task.Run(async () =>
+        scanTasks.Add(RunToolAsync("Pattern", async () =>
         {
             var patternService = new PatternService();
             await patternService.LoadPatternsAsync();
@@ -238,7 +244,7 @@ public sealed class HarnessBrain
                 SourceTool = "PatternScanner",
                 CodeSnippet = vr.CodeSnippet
             }).ToList();
-        }, ct));
+        }));
 
         try
         {
@@ -306,6 +312,7 @@ public sealed class HarnessBrain
 
                 _tree.MarkCompleted(fileTask.Id, findings);
                 _ledger.RecordTaskComplete(fileTask.Id, $"{findings.Count} findings");
+                Progress?.Report($"  [{fileIndex}/{files.Count}] {relPath}: {findings.Count} LLM finding(s)");
 
                 // Record experience
                 var lang = Path.GetExtension(file).TrimStart('.').ToLowerInvariant();
@@ -638,6 +645,26 @@ public sealed class HarnessBrain
             Timeout = TimeSpan.FromSeconds(60),
             CostWeight = 0.1f
         });
+    }
+
+    private async Task<List<TaskFinding>> RunToolAsync(
+        string toolName, Func<Task<List<TaskFinding>>> scan)
+    {
+        try
+        {
+            var findings = await scan();
+            Progress?.Report($"  {toolName}: {findings.Count} finding(s)");
+            return findings;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Progress?.Report($"  {toolName}: error {ex.Message}");
+            return new List<TaskFinding>();
+        }
     }
 
     private SemgrepTool? TryInitSemgrep()
