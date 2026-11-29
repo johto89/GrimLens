@@ -128,6 +128,134 @@ public static class CliMode
         return selected;
     }
 
+    private static async Task ShowApiKeyStatusAsync(ModelProviderStore store, CancellationToken ct)
+    {
+        var groups = store.GetApiKeyGroups();
+        if (groups.Count == 0)
+        {
+            Console.ForegroundColor = ConsoleColor.DarkGray;
+            Console.WriteLine("  No providers require API keys.");
+            Console.ResetColor();
+            return;
+        }
+
+        Console.WriteLine();
+        Console.ForegroundColor = ConsoleColor.DarkMagenta;
+        Console.WriteLine("  ╔═══════════════════════════════════════════════════════════╗");
+        Console.WriteLine("  ║              GrimLens — API Key Status                    ║");
+        Console.WriteLine("  ╚═══════════════════════════════════════════════════════════╝");
+        Console.ResetColor();
+        Console.WriteLine();
+
+        foreach (var group in groups)
+        {
+            var groupProviders = store.AllProviders.Where(p =>
+                p.Group.Equals(group, StringComparison.OrdinalIgnoreCase)).ToList();
+
+            var hasKey = groupProviders.Any(p => !string.IsNullOrEmpty(p.ApiKey));
+            var modelNames = string.Join(", ", groupProviders.Select(p => p.ModelId).Take(3));
+            if (groupProviders.Count > 3) modelNames += $" +{groupProviders.Count - 3} more";
+
+            Console.Write("    ");
+            if (hasKey)
+            {
+                Console.ForegroundColor = ConsoleColor.Green;
+                Console.Write("● ");
+            }
+            else
+            {
+                Console.ForegroundColor = ConsoleColor.Red;
+                Console.Write("○ ");
+            }
+
+            Console.ForegroundColor = ConsoleColor.Yellow;
+            Console.Write($"{group,-18}");
+            Console.ResetColor();
+
+            Console.ForegroundColor = ConsoleColor.DarkGray;
+            Console.Write($"  {modelNames}");
+            Console.ResetColor();
+
+            if (hasKey)
+            {
+                Console.ForegroundColor = ConsoleColor.Green;
+                Console.Write("  [configured]");
+            }
+            else
+            {
+                Console.ForegroundColor = ConsoleColor.DarkGray;
+                Console.Write("  [no key]");
+            }
+
+            Console.ResetColor();
+            Console.WriteLine();
+        }
+
+        Console.WriteLine();
+        Console.ForegroundColor = ConsoleColor.DarkGray;
+        Console.WriteLine("  Use /apikey <group> to set a key. Example: /apikey openai");
+        Console.ResetColor();
+        Console.WriteLine();
+
+        await Task.CompletedTask;
+    }
+
+    private static async Task SetupApiKeyForGroupAsync(ModelProviderStore store, string targetGroup, CancellationToken ct)
+    {
+        var groups = store.GetApiKeyGroups();
+        var matchedGroup = groups.FirstOrDefault(g =>
+            g.Equals(targetGroup, StringComparison.OrdinalIgnoreCase));
+
+        if (matchedGroup == null)
+        {
+            // Fuzzy match
+            matchedGroup = groups.FirstOrDefault(g =>
+                g.Contains(targetGroup, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (matchedGroup == null)
+        {
+            Console.ForegroundColor = ConsoleColor.Yellow;
+            Console.WriteLine($"  Unknown group: {targetGroup}");
+            Console.Write("  Available: ");
+            Console.ForegroundColor = ConsoleColor.Cyan;
+            Console.WriteLine(string.Join(", ", groups));
+            Console.ResetColor();
+            return;
+        }
+
+        var groupProviders = store.AllProviders.Where(p =>
+            p.Group.Equals(matchedGroup, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        Console.ForegroundColor = ConsoleColor.Cyan;
+        Console.Write($"  {matchedGroup}");
+        Console.ResetColor();
+        Console.ForegroundColor = ConsoleColor.DarkGray;
+        Console.Write($" ({groupProviders.Count} model(s): {string.Join(", ", groupProviders.Select(p => p.ModelId).Take(3))})");
+        Console.ResetColor();
+        Console.WriteLine();
+
+        Console.Write("  Enter API key: ");
+        var key = ReadSecureInput();
+        Console.WriteLine();
+
+        if (!string.IsNullOrWhiteSpace(key))
+        {
+            store.SetGroupKey(matchedGroup, key);
+            Console.ForegroundColor = ConsoleColor.Green;
+            Console.WriteLine($"  ✓ Key saved for {matchedGroup} — {groupProviders.Count} model(s) activated");
+            Console.ResetColor();
+        }
+        else
+        {
+            Console.ForegroundColor = ConsoleColor.DarkGray;
+            Console.WriteLine("  Skipped.");
+            Console.ResetColor();
+        }
+
+        await Task.CompletedTask;
+    }
+
     private static async Task SetupApiKeysAsync(ModelProviderStore store, CancellationToken ct)
     {
         // Only prompt for groups that actually need API keys
@@ -313,8 +441,14 @@ public static class CliMode
                         await HandleModelsCommand(store, chatClient, ct);
                         break;
 
+                    case "/apikey" when tokens.Length > 1:
+                        // /apikey <group> — set key for specific group
+                        var targetGroup = string.Join(' ', tokens.Skip(1)).Trim().ToLowerInvariant();
+                        await SetupApiKeyForGroupAsync(store, targetGroup, ct);
+                        break;
                     case "/apikey":
-                        await SetupApiKeysAsync(store, ct);
+                        // /apikey — show all groups and their key status, then prompt
+                        await ShowApiKeyStatusAsync(store, ct);
                         break;
 
                     case "/serve":
@@ -584,7 +718,13 @@ public static class CliMode
         Console.ForegroundColor = ConsoleColor.Cyan;
         Console.Write("/apikey");
         Console.ResetColor();
-        Console.WriteLine("      configure API keys                   │");
+        Console.WriteLine("      show API key status per group        │");
+        Console.ForegroundColor = ConsoleColor.White;
+        Console.Write("  │  ");
+        Console.ForegroundColor = ConsoleColor.Cyan;
+        Console.Write("/apikey <grp>");
+        Console.ResetColor();
+        Console.WriteLine("  set key for a provider group       │");
         Console.ForegroundColor = ConsoleColor.White;
         Console.Write("  │  ");
         Console.ForegroundColor = ConsoleColor.Cyan;
