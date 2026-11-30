@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.svg" alt="GrimLens — AI Security Code Review Agent" width="100%">
+  <img src="docs/banner.png" alt="GrimLens — AI Security Code Review Agent" width="100%">
 </p>
 
 <p align="center">
