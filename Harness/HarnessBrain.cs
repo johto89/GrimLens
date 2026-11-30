@@ -55,6 +55,12 @@ public sealed class HarnessBrain
     // Graphiti adapter (nullable — optional persistent graph backend)
     private readonly GraphitiStore? _graphiti;
 
+    /// <summary>The code knowledge graph built during the last scan (for graph-based Q&A).</summary>
+    public IGraphStore GraphStore => _graphStore;
+
+    /// <summary>Root path of the project indexed in GraphStore (null before first scan).</summary>
+    public string? IndexedPath { get; private set; }
+
     public HarnessBrain(
         UnifiedChatClient chatClient,
         ModelProviderConfig provider,
@@ -119,6 +125,7 @@ public sealed class HarnessBrain
 
         var files = EnumerateFiles(targetPath);
         result.FilesScanned = files.Count;
+        IndexedPath = targetPath;
 
         _tree.MarkCompleted(enumerateNode.Id);
         _ledger.RecordTaskComplete(enumerateNode.Id, $"Found {files.Count} files");

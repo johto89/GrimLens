@@ -26,6 +26,11 @@ public static class CliMode
     private static readonly List<CancellationTokenSource> _scanCtsList = new();
     private static int _scanCounter;
 
+    /// <summary>Code graph from the most recent harness scan, kept for graph-based Q&A.</summary>
+    private static OpenCodeReview.Graph.Core.IGraphStore? _graphStore;
+    private static string? _graphProjectPath;
+    private static DateTime? _graphBuiltAt;
+
     /// <summary>Cancels the running chat request, or any running background scans.</summary>
     public static bool TryCancelCurrentOperation()
     {
@@ -54,6 +59,16 @@ public static class CliMode
         {
             Console.ForegroundColor = ConsoleColor.DarkGray;
             Console.WriteLine(message);
+            Console.ResetColor();
+        }
+    }
+
+    private static void PromptForInput()
+    {
+        lock (_consoleLock)
+        {
+            Console.ForegroundColor = ConsoleColor.Cyan;
+            Console.Write("  GrimLens> ");
             Console.ResetColor();
         }
     }
@@ -398,6 +413,8 @@ public static class CliMode
         - If the user mentions a path, use it in the scan action
         - If no path is given but context suggests scanning, ask which directory
         - For general security questions (not about a specific codebase), answer directly without triggering a scan
+        - When a "Code graph context" block is provided, answer structure questions (who calls what, where is X defined, cross-file relations) FROM THE GRAPH — never trigger a scan just to re-read the code
+        - Only trigger a scan when the user explicitly asks for a NEW vulnerability scan or when the question needs code content the graph does not contain
         - Always respond in the same language the user uses
         - Be concise and direct — you are a security tool, not a chatbot
         - When introducing yourself, mention your scanning capabilities briefly
@@ -437,6 +454,30 @@ public static class CliMode
                     conversationHistory = [system, .. conversationHistory.Skip(conversationHistory.Count - 40)];
                 }
                 snapshot = conversationHistory.ToList();
+            }
+
+            // Graph-based Q&A: if a code graph exists from a previous scan, inject a compact
+            // context block so the model answers structure questions without re-reading files.
+            var graphStore = _graphStore;
+            if (graphStore != null && graphStore.NodeCount > 0)
+            {
+                try
+                {
+                    var graphCtx = GraphQa.BuildContext(graphStore, queuedLine);
+                    if (!string.IsNullOrEmpty(graphCtx))
+                    {
+                        snapshot =
+                        [
+                            .. snapshot,
+                            ChatMessage.System(
+                                $"Project graph index ({_graphBuiltAt:HH:mm}, {_graphStore?.NodeCount ?? 0} nodes, built from {_graphProjectPath}):\n{graphCtx}")
+                        ];
+                    }
+                }
+                catch
+                {
+                    // Graph Q&A is best-effort; fall through to normal chat
+                }
             }
 
             try
@@ -614,7 +655,12 @@ public static class CliMode
                             Console.ResetColor();
                             break;
                         case "/status":
-                            Console.WriteLine($"  Active background scans: {ActiveScanCount} | loop={_maxLlmRounds} | deep={( _deepReview ? "on" : "off")}");
+                            var g = _graphStore;
+                            var gInfo = g == null || g.NodeCount == 0
+                                ? "no graph indexed yet (run a scan first)"
+                                : $"{g.NodeCount} nodes / {g.EdgeCount} edges from {_graphProjectPath}";
+                            Console.WriteLine($"  Active background scans: {ActiveScanCount} | loop={_maxLlmRounds} | deep={(_deepReview ? "on" : "off")}");
+                            Console.WriteLine($"  Code graph: {gInfo}");
                             break;
                         case "/help":
                             PrintAgentHelp();
@@ -663,16 +709,12 @@ public static class CliMode
                     await ProcessNaturalLanguageAsync(trimmed);
                 }
 
-                Console.ForegroundColor = ConsoleColor.Cyan;
-                Console.Write("  GrimLens> ");
-                Console.ResetColor();
+                PromptForInput();
             }
         }, ct);
 
         // Input reader: keeps accepting input while worker processes.
-        Console.ForegroundColor = ConsoleColor.Cyan;
-        Console.Write("  GrimLens> ");
-        Console.ResetColor();
+        PromptForInput();
 
         var reader = Task.Run(async () =>
         {
@@ -821,6 +863,7 @@ public static class CliMode
             scanId = ++_scanCounter;
         }
         WriteProgress($"  ▶ Scan #{scanId} started in background — you can keep chatting; progress streams here.");
+        PromptForInput();
 
         _ = Task.Run(async () =>
         {
@@ -844,6 +887,8 @@ public static class CliMode
                 if (result != null)
                     WriteProgress($"  ◀ Scan #{scanId} done — {result}");
                 try { onFinished(result); } catch { }
+                if (ActiveScanCount == 0)
+                    PromptForInput();
             }
         });
     }
@@ -1418,6 +1463,11 @@ public static class CliMode
             Progress = WriteProgress
         };
         var result = await brain.RunAsync(options.TargetPath, ct);
+
+        // Keep the code graph for graph-based Q&A (no re-scan needed to answer structure questions)
+        _graphStore = brain.GraphStore;
+        _graphProjectPath = options.TargetPath;
+        _graphBuiltAt = DateTime.UtcNow;
 
         // Generate JSON + HTML report
         var outputDir = Path.GetFullPath(options.OutputDirectory);

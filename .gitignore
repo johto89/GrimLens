@@ -18,3 +18,7 @@ appsettings.Development.json
 appsettings.Local.json
 *.zip
 *.tar.gz
+
+publish/
+grimlens-output/
+.local/
