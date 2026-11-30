@@ -2,52 +2,52 @@
 
 ## Overview
 
-GrimLens Agent biến bộ scanner thành một hệ thống agent có thể:
-- **Chạy độc lập** như CLI tool scan bình thường
-- **Expose tools qua MCP** cho Claude / MCP-compatible agents gọi vào
-- **Expose tools qua REST API** cho bất kỳ AI / hệ thống nào gọi qua HTTP
+The GrimLens Agent turns the scanner into an agent system that can:
+- **Run standalone** as a normal CLI scan tool
+- **Expose tools over MCP** so Claude / MCP-compatible agents can call in
+- **Expose tools over a REST API** so any AI / system can call it over HTTP
 
 ## Build & Run
 
 ```bash
-# Yêu cầu: .NET 8 SDK
+# Requires: .NET SDK
 dotnet build
 
 # Interactive mode
 dotnet run
 
-# Non-interactive scan
-dotnet run -- scan ./my-project --scanner
+# Non-interactive scan (Harness pipeline: Graph + Semgrep + CodeQL + RetireJS + DepCheck + LLM)
+dotnet run -- scan ./my-project
 
-# MCP Server (stdin/stdout — dùng cho Claude Desktop)
+# MCP Server (stdin/stdout — for Claude Desktop)
 dotnet run -- serve ./my-project --mcp
 
-# REST Server (HTTP — dùng cho bất kỳ AI nào)
+# REST Server (HTTP — for any AI client)
 dotnet run -- serve ./my-project --rest --port 9100
 ```
 
-## Cấu trúc file
+## File layout
 
 ```
 Scanner/Agent/
-├── IAgentTool.cs              # Interface tool pluggable
-├── ILlmBrain.cs               # Interface AI-agnostic (brain)
-├── ChatClientBrain.cs          # Adapter: IChatClient → ILlmBrain
-├── GrimLensAgent.cs            # Orchestrator: think → tool call → result loop
-├── VerificationAgent.cs        # Phase 2 adversarial verification
+├── IAgentTool.cs              # Pluggable tool interface
+├── ILlmBrain.cs               # AI-agnostic brain interface
+├── ChatClientBrain.cs         # Adapter: IChatClient → ILlmBrain
+├── GrimLensAgent.cs           # Orchestrator: think → tool call → result loop
+├── VerificationAgent.cs       # Phase 2 adversarial verification
 ├── Tools/
-│   ├── ReadSourceTool.cs       # Đọc source code (path traversal protected)
-│   ├── SearchPatternTool.cs    # Search regex/text xuyên project
-│   ├── ListFilesTool.cs        # Liệt kê file project
-│   └── PatternLookupTool.cs    # Query vulnerability patterns database
+│   ├── ReadSourceTool.cs      # Read source code (path-traversal protected)
+│   ├── SearchPatternTool.cs   # Regex/text search across the project
+│   ├── ListFilesTool.cs       # List project files
+│   └── PatternLookupTool.cs   # Query the vulnerability pattern database
 ├── Server/
-│   ├── McpToolServer.cs        # MCP protocol server (JSON-RPC, stdin/stdout)
-│   ├── RestToolServer.cs       # REST API server (HTTP)
-│   └── AgentServerFactory.cs   # Factory: tạo agent + khởi server
+│   ├── McpToolServer.cs       # MCP protocol server (JSON-RPC, stdin/stdout)
+│   ├── RestToolServer.cs      # REST API server (HTTP)
+│   └── AgentServerFactory.cs  # Factory: create agent + start servers
 └── README.md
 ```
 
-## Kiến trúc
+## Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────┐
@@ -74,7 +74,7 @@ Scanner/Agent/
          ┌──────────┼──────────┐
          ▼          ▼          ▼
     CLI (scan)   MCP Server  REST API
-                (stdin/out)  (HTTP)
+                 (stdin/out)  (HTTP)
 ```
 
 ## Interfaces
@@ -91,8 +91,8 @@ public interface ILlmBrain
 }
 ```
 
-Bất kỳ LLM nào đều implement được: OpenAI, Anthropic, Ollama, vLLM, v.v.
-`ChatClientBrain` là adapter sẵn cho hệ thống IChatClient hiện có.
+Any LLM can implement it: OpenAI, Anthropic, Ollama, vLLM, etc.
+`ChatClientBrain` is a ready-made adapter over the existing IChatClient system.
 
 ### IAgentTool — Pluggable tool
 
@@ -106,24 +106,24 @@ public interface IAgentTool
 }
 ```
 
-Tạo tool mới = implement interface → đăng ký vào agent. Không cần sửa code agent.
+To add a tool: implement the interface → register it with the agent. No agent code changes required.
 
-## Sử dụng từ code
+## Using it from code
 
-### Gọi tool trực tiếp (không cần brain)
+### Call a tool directly (no brain needed)
 
 ```csharp
 var agent = AgentServerFactory.CreateAgent("/path/to/project");
 
-// Liệt kê tools
+// List tools
 var specs = agent.GetToolSpecs();
 
-// Gọi tool
+// Call a tool
 var args = JsonDocument.Parse("{\"pattern\": \"password\"}").RootElement;
 var result = await agent.ExecuteToolAsync("search_code", args);
 ```
 
-### Chạy full agent loop (cần brain)
+### Run the full agent loop (requires a brain)
 
 ```csharp
 var brain = new ChatClientBrain(chatClient, provider);
@@ -151,7 +151,7 @@ GET /tools
 POST /tools/{tool_name}
 Body: { "file_path": "Program.cs", "start_line": 1, "end_line": 50 }
 
-# Run full agent (brain + tool loop)
+# Run the full agent (brain + tool loop)
 POST /agent/run
 Body: { "system": "system prompt", "user": "user message" }
 ```
@@ -169,7 +169,7 @@ Body: { "system": "system prompt", "user": "user message" }
 }
 ```
 
-Hoặc nếu đã build:
+Or, if already built:
 
 ```json
 {
@@ -182,9 +182,9 @@ Hoặc nếu đã build:
 }
 ```
 
-## Thêm tool mới
+## Adding a new tool
 
-1. Tạo class implement `IAgentTool`:
+1. Create a class implementing `IAgentTool`:
 
 ```csharp
 public sealed class MyCustomTool : IAgentTool
@@ -203,13 +203,13 @@ public sealed class MyCustomTool : IAgentTool
 }
 ```
 
-2. Đăng ký trong `AgentServerFactory.CreateDefaultTools()`:
+2. Register it in `AgentServerFactory.CreateDefaultTools()`:
 
 ```csharp
 tools.Add(new MyCustomTool());
 ```
 
-## Thêm brain mới (LLM provider khác)
+## Adding a new brain (different LLM provider)
 
 ```csharp
 public sealed class OllamaBrain : ILlmBrain
@@ -219,14 +219,14 @@ public sealed class OllamaBrain : ILlmBrain
         List<AgentToolSpec>? tools,
         CancellationToken ct)
     {
-        // Call Ollama API, convert response to BrainResponse
+        // Call the Ollama API, convert the response to BrainResponse
     }
 }
 ```
 
 ## Verification Agent Modes
 
-| Mode | Flag | Mô tả |
-|------|------|--------|
-| Batch | `UseAgentMode = false` (default) | LLM nhận code context inline, trả verdict. Nhanh. |
-| Agent | `UseAgentMode = true` | LLM dùng tools tự đọc code, search, trace. Chậm hơn nhưng sâu hơn. |
+| Mode | Flag | Description |
+|------|------|-------------|
+| Batch | `UseAgentMode = false` (default) | The LLM receives code context inline and returns a verdict. Fast. |
+| Agent | `UseAgentMode = true` | The LLM uses tools to read, search, and trace code itself. Slower but deeper. |

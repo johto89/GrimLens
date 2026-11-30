@@ -1,63 +1,63 @@
 # GrimLens Scanner Module
 
-Bộ scanner deterministic + AI agent cho GrimLens — hybrid code review tool.
+Deterministic scanner + AI agent for GrimLens — a hybrid code review tool.
 
-## Tổng quan kiến trúc
+## Architecture overview
 
 ```
 Scanner/
 ├── Models/ScannerModels.cs          # Data models: ScannerFinding, ScannerReport, ...
 ├── Core/
-│   ├── FileHelper.cs                # Duyệt file source code (loại bin/obj/node_modules)
-│   ├── LanguageHelper.cs            # Nhận diện ngôn ngữ từ extension, comment syntax
-│   ├── PatternService.cs            # Load & query patterns.json vulnerability database
-│   └── SourceBeautifier.cs          # Format code snippet cho report (line numbers, highlight)
+│   ├── FileHelper.cs                # Source file walker (excludes bin/obj/node_modules)
+│   ├── LanguageHelper.cs            # Language detection from extension, comment syntax
+│   ├── PatternService.cs            # Load & query the patterns.json vulnerability database
+│   └── SourceBeautifier.cs          # Format code snippets for reports (line numbers, highlight)
 ├── Engine/
 │   ├── VulnerabilityScanner.cs      # Phase 1 core: regex pattern matching → ScannerFinding[]
-│   └── SecretFileScanner.cs         # Phát hiện secret/credential trong file (API key, token, password)
+│   └── SecretFileScanner.cs         # Secret/credential detection (API keys, tokens, passwords)
 ├── Tools/
-│   ├── RetireJsTool.cs              # Wrapper retire.js — scan JS vulnerable libraries
-│   └── DependencyCheckTool.cs       # Wrapper OWASP Dependency-Check — scan NVD CVE
+│   ├── RetireJsTool.cs              # Wrapper for retire.js — vulnerable JS library scan
+│   └── DependencyCheckTool.cs       # Wrapper for OWASP Dependency-Check — NVD CVE scan
 ├── Report/
-│   └── ScannerReportGenerator.cs    # Render HTML + JSON report từ scan results
+│   └── ScannerReportGenerator.cs    # Render HTML + JSON reports from scan results
 ├── Agent/
-│   ├── IAgentTool.cs                # Interface tool pluggable
-│   ├── ILlmBrain.cs                 # Interface AI-agnostic brain
+│   ├── IAgentTool.cs                # Pluggable tool interface
+│   ├── ILlmBrain.cs                 # AI-agnostic brain interface
 │   ├── ChatClientBrain.cs           # Adapter: IChatClient → ILlmBrain
 │   ├── GrimLensAgent.cs             # Orchestrator: think → tool call → result loop
 │   ├── VerificationAgent.cs         # Phase 2 adversarial verification (batch/agent mode)
 │   ├── Tools/
-│   │   ├── ReadSourceTool.cs        # Đọc source code (path traversal protected)
-│   │   ├── SearchPatternTool.cs     # Search regex/text xuyên project
-│   │   ├── ListFilesTool.cs         # Liệt kê file project
-│   │   └── PatternLookupTool.cs     # Query vulnerability patterns database
+│   │   ├── ReadSourceTool.cs        # Read source code (path-traversal protected)
+│   │   ├── SearchPatternTool.cs     # Regex/text search across the project
+│   │   ├── ListFilesTool.cs         # List project files
+│   │   └── PatternLookupTool.cs     # Query the vulnerability pattern database
 │   ├── Server/
 │   │   ├── McpToolServer.cs         # MCP protocol (JSON-RPC, stdin/stdout)
 │   │   ├── RestToolServer.cs        # REST API (HTTP)
-│   │   └── AgentServerFactory.cs    # Factory: tạo agent + khởi server
-│   └── README.md                    # Docs chi tiết Agent architecture + API
-├── UnifiedScanner.cs                # Orchestrator chính: chạy toàn bộ pipeline
+│   │   └── AgentServerFactory.cs    # Factory: create agent + start servers
+│   └── README.md                    # Detailed Agent architecture + API docs
+├── UnifiedScanner.cs                # Main orchestrator: runs the full pipeline
 └── patterns.json                    # Vulnerability pattern database (~700+ patterns)
 ```
 
-## Pipeline 2 pha
+## Two-phase pipeline
 
 ```
 ┌──────────────────────────── Phase 1: Deterministic ──────────────────────────┐
 │                                                                              │
 │  Source Files ──→ VulnerabilityScanner ──→ ScannerFinding[]                  │
-│                  (regex patterns.json)                                        │
+│                  (regex patterns.json)                                      │
 │                                                                              │
-│  Source Files ──→ SecretFileScanner ──→ ScannerFinding[]                     │
-│                  (secret/credential detection)                               │
+│  Source Files ──→ SecretFileScanner ──→ ScannerFinding[]                    │
+│                  (secret/credential detection)                              │
 │                                                                              │
 │  package.json ──→ RetireJsTool ──→ ScannerFinding[]                         │
-│                  (JS vulnerable libraries)                                   │
+│                  (JS vulnerable libraries)                                  │
 │                                                                              │
 │  pom.xml/etc ──→ DependencyCheckTool ──→ ScannerFinding[]                   │
-│                  (NVD CVE lookup)                                             │
+│                  (NVD CVE lookup)                                            │
 │                                                                              │
-│  Merge ──→ JSON + HTML Report                                                │
+│  Merge ──→ JSON + HTML Report                                               │
 └──────────────────────────────────────────────────────────────────────────────┘
                                     │
                                     ▼
@@ -65,55 +65,56 @@ Scanner/
 │                                                                              │
 │  ScannerFinding[] ──→ VerificationAgent ──→ Verified/Dismissed findings      │
 │                                                                              │
-│  Batch mode: LLM nhận code context inline, verdict nhanh                     │
-│  Agent mode: LLM dùng tools (read, search, trace) verification sâu          │
+│  Batch mode: LLM receives code context inline, fast verdict                  │
+│  Agent mode: LLM uses tools (read, search, trace) for deep verification     │
 │                                                                              │
-│  Output: Final Report (loại false positive, giữ true positive)               │
+│  Output: Final Report (drops false positives, keeps true positives)          │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Build & Run
 
 ```bash
-# Yêu cầu: .NET 8 SDK
+# Requires: .NET SDK
 dotnet build
 
-# Scan project (interactive CLI)
+# Scan a project (interactive CLI)
 dotnet run
-> scan ./target-project --scanner
+> scan the source code in ./target-project for security issues
+> scan ./target-project
 
-# Scan trực tiếp (non-interactive)
-dotnet run -- scan ./target-project --scanner
+# Direct scan (non-interactive)
+dotnet run -- scan ./target-project --no-semgrep --no-graph
 
-# MCP Server cho Claude Desktop
+# MCP Server for Claude Desktop
 dotnet run -- serve ./target-project --mcp
 
-# REST API Server cho bất kỳ AI nào
+# REST API Server for any AI client
 dotnet run -- serve ./target-project --rest --port 9100
 ```
 
-## Thành phần chi tiết
+## Components in detail
 
 ### Models — `ScannerModels.cs`
 
 ```csharp
-// Finding từ scanner
+// A finding produced by a scanner
 public class ScannerFinding
 {
-    public string RuleId { get; set; }         // Pattern ID (VN-CSHARP-001, ...)
-    public string RuleName { get; set; }       // Tên rule
+    public string RuleId { get; set; }         // Pattern ID (GL-CSHARP-001, ...)
+    public string RuleName { get; set; }       // Rule name
     public string Severity { get; set; }       // Critical, High, Medium, Low, Info
-    public string FilePath { get; set; }       // File chứa finding
-    public int LineNumber { get; set; }        // Dòng code
-    public string CodeSnippet { get; set; }    // Đoạn code match
-    public string Description { get; set; }    // Mô tả lỗ hổng
-    public string Recommendation { get; set; } // Cách fix
+    public string FilePath { get; set; }       // File containing the finding
+    public int LineNumber { get; set; }        // Code line
+    public string CodeSnippet { get; set; }    // Matched code snippet
+    public string Description { get; set; }    // Vulnerability description
+    public string Recommendation { get; set; } // How to fix
     public string? CweId { get; set; }         // CWE mapping
-    public string Language { get; set; }       // Ngôn ngữ source
+    public string Language { get; set; }       // Source language
     public string Source { get; set; }         // "pattern" | "retire.js" | "dependency-check" | "secret"
 }
 
-// Report tổng
+// Aggregate report
 public class ScannerReport
 {
     public string ProjectPath { get; set; }
@@ -124,105 +125,107 @@ public class ScannerReport
 }
 ```
 
-### Core — Tiện ích nền
+### Core — shared utilities
 
-| File | Chức năng |
-|------|-----------|
-| `FileHelper.cs` | `GetSourceCodeFiles()` — duyệt file, bỏ bin/obj/node_modules/.git. `ReadFileContent()` — đọc file an toàn. |
-| `LanguageHelper.cs` | Map extension → ngôn ngữ (.cs→C#, .py→Python, ...). Lấy comment syntax theo ngôn ngữ. |
-| `PatternService.cs` | Load `patterns.json`, query theo language/severity/keyword. |
-| `SourceBeautifier.cs` | Format code snippet: đánh số dòng, highlight dòng match, cắt context window. |
+| File | Function |
+|------|----------|
+| `FileHelper.cs` | `GetSourceCodeFiles()` — walks files, skips bin/obj/node_modules/.git. `ReadFileContent()` — safe file reads. |
+| `LanguageHelper.cs` | Maps extensions → languages (.cs→C#, .py→Python, ...). Comment syntax per language. |
+| `PatternService.cs` | Loads `patterns.json`, queries by language/severity/keyword. |
+| `SourceBeautifier.cs` | Formats code snippets: line numbers, matched-line highlight, context window slicing. |
 
-### Engine — Scanner core
+### Engine — scanner core
 
-| File | Chức năng |
-|------|-----------|
-| `VulnerabilityScanner.cs` | Regex matching từ patterns.json. Hỗ trợ multi-language, context-aware (loại comment/string). ~839 LOC. |
-| `SecretFileScanner.cs` | Detect hardcoded secrets: API key, token, password, private key. Entropy analysis cho random string detection. |
+| File | Function |
+|------|----------|
+| `VulnerabilityScanner.cs` | Regex matching from patterns.json. Multi-language, context-aware (skips comments/strings). ~839 LOC. |
+| `SecretFileScanner.cs` | Detects hardcoded secrets: API keys, tokens, passwords, private keys. Entropy analysis for random-string detection. |
 
-### Tools — External tool wrappers
+### Tools — external tool wrappers
 
-| File | Chức năng |
-|------|-----------|
-| `RetireJsTool.cs` | Wrapper `retire.js` CLI — scan package.json/bower.json cho vulnerable JS libraries. Auto-detect `IsAvailable()`. |
-| `DependencyCheckTool.cs` | Wrapper OWASP Dependency-Check — NVD CVE lookup. `SkipNvdUpdate = true` mặc định (offline-first). |
+| File | Function |
+|------|----------|
+| `RetireJsTool.cs` | Wrapper for the `retire.js` CLI — scans package.json/bower.json for vulnerable JS libraries. Auto-detect via `IsAvailable()`. |
+| `DependencyCheckTool.cs` | Wrapper for OWASP Dependency-Check — NVD CVE lookup. `SkipNvdUpdate = true` by default (offline-first). |
 
-### Report — Render kết quả
+### Report — output rendering
 
-`ScannerReportGenerator.cs` — Tạo:
-- **JSON report**: structured data cho CI/CD pipeline
+`ScannerReportGenerator.cs` produces:
+- **JSON report**: structured data for CI/CD pipelines
 - **HTML report**: dark theme, sortable table, severity badges, expandable code snippets
 
-### UnifiedScanner — Orchestrator
+### UnifiedScanner — orchestrator
 
 ```csharp
 public class UnifiedScanner
 {
-    // Chạy full pipeline Phase 1
+    // Run the full Phase 1 pipeline
     public async Task<ScannerReport> ScanAsync(string projectPath, ScanOptions options, CancellationToken ct);
 }
 ```
 
-Tự động:
-1. Duyệt file source → `FileHelper`
-2. Chạy `VulnerabilityScanner` (regex patterns)
-3. Chạy `SecretFileScanner` (secrets/credentials)
-4. Chạy `RetireJsTool` nếu `IsAvailable()` + có package.json
-5. Chạy `DependencyCheckTool` nếu `IsAvailable()`
+Automatically:
+1. Walk source files → `FileHelper`
+2. Run `VulnerabilityScanner` (regex patterns)
+3. Run `SecretFileScanner` (secrets/credentials)
+4. Run `RetireJsTool` if `IsAvailable()` + package.json present
+5. Run `DependencyCheckTool` if `IsAvailable()`
 6. Merge findings → dedup → sort by severity
-7. Render JSON + HTML report
+7. Render JSON + HTML reports
 
 ### Agent — AI verification layer
 
-Xem chi tiết: [`Agent/README.md`](Agent/README.md)
+See details: [`Agent/README.md`](Agent/README.md)
 
-Tóm tắt:
-- **ILlmBrain** + **IAgentTool**: Pluggable AI + pluggable tools
-- **GrimLensAgent**: Think → tool call → result loop (max N iterations)
-- **VerificationAgent**: Dùng LLM verify Phase 1 findings — loại false positive
-- **MCP Server**: Cho Claude Desktop gọi vào (JSON-RPC stdin/stdout)
-- **REST Server**: Cho bất kỳ AI/hệ thống nào gọi qua HTTP
+Summary:
+- **ILlmBrain** + **IAgentTool**: pluggable AI + pluggable tools
+- **GrimLensAgent**: think → tool call → result loop (max N iterations)
+- **VerificationAgent**: uses an LLM to verify Phase 1 findings — removes false positives
+- **MCP Server**: called by Claude Desktop (JSON-RPC over stdin/stdout)
+- **REST Server**: callable by any AI/system over HTTP
 
-### patterns.json — Vulnerability database
+### patterns.json — vulnerability database
 
-~700+ pattern rules, cấu trúc:
+~700+ pattern rules, structured as:
 
 ```json
 {
-  "pattern_id": "VN-CSHARP-SQL-001",
-  "name": "SQL Injection - String Concatenation",
-  "language": "C#",
-  "severity": "Critical",
-  "regex": "\".*\\+.*\\b(command|query|sql)\\b.*\"",
-  "description": "...",
-  "recommendation": "Use parameterized queries",
-  "cwe": "CWE-89"
+  "Type": "SQL Injection - String Concatenation",
+  "Severity": "Critical",
+  "Description": "Detection of SQL injection vulnerabilities arising from string concatenation in database queries.",
+  "SupportedLanguages": ["csharp"],
+  "Patterns": [
+    "\".*\\+.*\\b(command|query|sql)\\b.*\""
+  ],
+  "Whitelist": [
+    "parameterized|SqlParameter|@param"
+  ]
 }
 ```
 
-Hỗ trợ ngôn ngữ: C#, Java, Python, JavaScript/TypeScript, PHP, Go, Ruby, Rust, C/C++, Kotlin, Swift, SQL, YAML.
+Supported languages: C#, Java, Python, JavaScript/TypeScript, PHP, Go, Ruby, Rust, C/C++, Kotlin, Swift, SQL, YAML.
 
-## Dependency
+## Dependencies
 
-Scanner module phụ thuộc:
-- `Services/IChatClient.cs` — Interface LLM client (Phase 2)
-- `Models/ScanOptions.cs` — Cấu hình scan
-- `Models/ModelProviderConfig.cs` — Cấu hình LLM provider
+The Scanner module depends on:
+- `Services/IChatClient.cs` — LLM client interface (Phase 2)
+- `Models/ScanOptions.cs` — scan configuration
+- `Models/ModelProviderConfig.cs` — LLM provider configuration
 
-External tools (optional, auto-detect):
-- `retire.js` — `npm install -g retire` (scan JS libs)
-- `dependency-check` — OWASP Dependency-Check CLI (scan NVD CVE)
-- `semgrep` — Semgrep CLI (nếu có tool wrapper)
+External tools (optional, auto-detected):
+- `retire.js` — `npm install -g retire` (JS library scan)
+- `dependency-check` — OWASP Dependency-Check CLI (NVD CVE scan)
+- `semgrep` — Semgrep CLI (if the tool wrapper is present)
 
-## Mở rộng
+## Extending
 
-### Thêm pattern mới
+### Adding a new pattern
 
-Thêm vào `patterns.json`:
+Append to `patterns.json`:
 
 ```json
 {
-  "pattern_id": "VN-PYTHON-CMD-999",
+  "pattern_id": "GL-PYTHON-CMD-999",
   "name": "Command Injection via subprocess",
   "language": "Python",
   "severity": "Critical",
@@ -233,10 +236,10 @@ Thêm vào `patterns.json`:
 }
 ```
 
-### Thêm agent tool mới
+### Adding a new agent tool
 
-Implement `IAgentTool` → đăng ký trong `AgentServerFactory.CreateDefaultTools()`. Chi tiết: `Agent/README.md`.
+Implement `IAgentTool` → register in `AgentServerFactory.CreateDefaultTools()`. Details: `Agent/README.md`.
 
-### Thêm LLM provider mới
+### Adding a new LLM provider
 
-Implement `ILlmBrain` → pass vào `VerificationAgent` hoặc `AgentServerFactory.CreateAgent()`. Chi tiết: `Agent/README.md`.
+Implement `ILlmBrain` → pass into `VerificationAgent` or `AgentServerFactory.CreateAgent()`. Details: `Agent/README.md`.

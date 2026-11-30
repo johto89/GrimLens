@@ -3,21 +3,21 @@ using OpenCodeReview.Scanner.Agent.Tools;
 namespace OpenCodeReview.Scanner.Agent.Server;
 
 /// <summary>
-/// Factory tạo GrimLensAgent với default tools, sẵn sàng expose qua MCP hoặc REST.
+/// Factory that creates a GrimLensAgent with default tools, ready to expose over MCP or REST.
 ///
-/// Usage trong CLI:
-///   // MCP mode (stdin/stdout — Claude gọi vào)
+/// CLI usage:
+///   // MCP mode (stdin/stdout — Claude calls in)
 ///   grimlens --serve-mcp /path/to/project
 ///
-///   // REST mode (HTTP — bất kỳ AI nào gọi vào)
+///   // REST mode (HTTP — any AI can call in)
 ///   grimlens --serve-rest /path/to/project --port 9100
 /// </summary>
 public static class AgentServerFactory
 {
     /// <summary>
-    /// Tạo GrimLensAgent với tất cả built-in tools, scoped vào project directory.
-    /// Brain = null → agent chỉ expose tools (ExecuteToolAsync), không chạy agent loop.
-    /// Brain != null → expose cả tools lẫn full agent run.
+    /// Creates a GrimLensAgent with all built-in tools, scoped to the project directory.
+    /// Brain = null → the agent only exposes tools (ExecuteToolAsync), no agent loop runs.
+    /// Brain != null → exposes both tools and the full agent run.
     /// </summary>
     public static GrimLensAgent CreateAgent(string projectDirectory, ILlmBrain? brain = null)
     {
@@ -30,7 +30,7 @@ public static class AgentServerFactory
     }
 
     /// <summary>
-    /// Tạo và chạy MCP Server (stdin/stdout).
+    /// Creates and runs the MCP Server (stdin/stdout).
     /// </summary>
     public static async Task RunMcpServerAsync(string projectDirectory, ILlmBrain? brain = null, CancellationToken ct = default)
     {
@@ -40,7 +40,7 @@ public static class AgentServerFactory
     }
 
     /// <summary>
-    /// Tạo và chạy REST Server (HTTP).
+    /// Creates and runs the REST Server (HTTP).
     /// </summary>
     public static async Task RunRestServerAsync(string projectDirectory, int port = 9100, ILlmBrain? brain = null, CancellationToken ct = default)
     {
@@ -71,8 +71,8 @@ public static class AgentServerFactory
 }
 
 /// <summary>
-/// No-op brain — dùng khi chỉ muốn expose tools mà không cần agent loop.
-/// RunAsync sẽ trả "No brain configured" nếu gọi /agent/run.
+/// No-op brain — use when you only want to expose tools without an agent loop.
+/// RunAsync returns "No brain configured" if /agent/run is called.
 /// </summary>
 internal sealed class NoOpBrain : ILlmBrain
 {

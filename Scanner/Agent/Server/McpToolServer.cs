@@ -7,16 +7,16 @@ namespace OpenCodeReview.Scanner.Agent.Server;
 /// <summary>
 /// MCP (Model Context Protocol) Server — JSON-RPC over stdin/stdout.
 ///
-/// Cho phép Claude, MCP-compatible agents, hoặc bất kỳ client nào gọi vào
-/// GrimLens tools qua chuẩn MCP.
+/// Lets Claude, MCP-compatible agents, or any client call into
+/// GrimLens tools over the MCP standard.
 ///
 /// Usage:
 ///   var server = new McpToolServer(agent);
 ///   await server.RunAsync(ct);  // blocks, reads stdin, writes stdout
 ///
 /// Protocol: JSON-RPC 2.0
-///   - tools/list → danh sách tools
-///   - tools/call → gọi tool
+///   - tools/list → list of tools
+///   - tools/call → call a tool
 ///   - initialize → handshake
 ///   - notifications/initialized → ack
 /// </summary>

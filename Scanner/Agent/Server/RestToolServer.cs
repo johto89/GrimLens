@@ -6,19 +6,19 @@ using System.Text.Json.Serialization;
 namespace OpenCodeReview.Scanner.Agent.Server;
 
 /// <summary>
-/// REST API Server — HTTP endpoint cho bất kỳ hệ thống nào gọi GrimLens tools.
+/// REST API Server — HTTP endpoints for any system to call GrimLens tools.
 ///
 /// Endpoints:
-///   GET  /tools           → danh sách tools + schema
-///   POST /tools/{name}    → gọi tool, body = JSON arguments
-///   POST /agent/run       → chạy full agent (brain + tools loop)
+///   GET  /tools           → list of tools + schema
+///   POST /tools/{name}    → call a tool, body = JSON arguments
+///   POST /agent/run       → run the full agent (brain + tools loop)
 ///   GET  /health          → health check
 ///
 /// Usage:
 ///   var server = new RestToolServer(agent, port: 9100);
 ///   await server.RunAsync(ct);
 ///
-/// External AI gọi vào:
+/// Called by an external AI:
 ///   curl http://localhost:9100/tools
 ///   curl -X POST http://localhost:9100/tools/read_source -d '{"file_path":"Program.cs"}'
 ///   curl -X POST http://localhost:9100/agent/run -d '{"system":"...","user":"..."}'

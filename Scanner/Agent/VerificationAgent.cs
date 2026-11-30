@@ -5,12 +5,12 @@ using OpenCodeReview.Scanner.Agent.Tools;
 namespace OpenCodeReview.Scanner.Agent;
 
 /// <summary>
-/// Phase 2 — LLM Agent phản biện (adversarial verification).
+/// Phase 2 — adversarial-review LLM Agent.
 ///
-/// Input: UnifiedScanReport JSON từ Phase 1.
-/// Process: GrimLensAgent với pluggable tools đọc từng finding, đọc source code thực tế,
-///          cross-reference patterns, đưa ra verdict: confirmed / false_positive / needs_review.
-/// Output: Updated UnifiedScanReport (findings có AgentVerdict + AgentReasoning).
+/// Input: UnifiedScanReport JSON from Phase 1.
+/// Process: A GrimLensAgent with pluggable tools reads each finding, reads the actual source code,
+///          cross-references patterns, and issues a verdict: confirmed / false_positive / needs_review.
+/// Output: Updated UnifiedScanReport (findings now carry AgentVerdict + AgentReasoning).
 ///
 /// Architecture:
 ///  - Uses GrimLensAgent internally (ILlmBrain + IAgentTool[])

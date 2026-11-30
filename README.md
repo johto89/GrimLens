@@ -37,12 +37,12 @@ GrimLens is a **conversational agent** — you describe what you want in natural
 figures out the rest. No command syntax to remember:
 
 ```
-You: quét source code trong thư mục ./src tìm lỗi bảo mật
-GrimLens: Tôi sẽ quét thư mục ./src để tìm lỗi bảo mật...
+You: scan the source code in ./src for security issues
+GrimLens: I'll scan ./src for security vulnerabilities...
           [triggers scan automatically]
 
-You: review file login.cs xem có SQL injection không
-GrimLens: Để tôi kiểm tra file login.cs cho SQL injection...
+You: review login.cs for SQL injection
+GrimLens: Let me check login.cs for SQL injection...
           [scans with focused context]
 ```
 
@@ -362,12 +362,12 @@ grimlens
 
   Model: OpenCode beam-free (beam-free)
 
-  grimlens> quét source code trong thư mục ./src
-  ⏳ Tôi sẽ quét thư mục ./src để tìm lỗi bảo mật...
-     [scan triggers automatically]
+  grimlens> scan the source code in ./src for security issues
+  ⠋ I'll scan ./src for security vulnerabilities...
+     [scan runs in the background, keep chatting]
 
-  grimlens> review file login.cs xem có SQL injection không
-  ⏳ Để tôi kiểm tra file login.cs...
+  grimlens> review login.cs for SQL injection
+  ⠋ Let me check login.cs...
 
   grimlens> /models          ← slash commands for CLI operations
   grimlens> /model 5         ← switch model by number
