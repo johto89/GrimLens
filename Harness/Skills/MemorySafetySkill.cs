@@ -23,7 +23,7 @@ public sealed class MemorySafetySkill : IReviewSkill
     {
         ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx",
         ".rs", ".go", ".zig", ".m", ".mm",
-        ".cs", ".java", ".kt", ".py"
+        ".cs", ".vb", ".fs", ".fsx", ".java", ".kt", ".py"
     };
 
     public IReadOnlyList<string> HighPriorityPathPatterns { get; } = new[]
@@ -126,6 +126,22 @@ public sealed class MemorySafetySkill : IReviewSkill
                - recursive-descent parsers without depth limit on nesting from input
             8. Format string (CWE-134): printf(user), printf-family misuse, missing
                format args, %n writes.
+            9. Insecure deserialization / gadget chains (CWE-502), .NET and Java:
+               - .NET: BinaryFormatter/LosFormatter/ObjectStateFormatter/SoapFormatter,
+                 NetDataContractSerializer, XamlReader, DataSet/DataTable ReadXml,
+                 ViewState/MachineKey.Unprotect, Json.NET TypeNameHandling.All/Auto/Objects.
+                 Look for ysoserial.net-style gadget types in the object graph:
+                 ObjectDataProvider, TypeConfuseDelegate, ActivitySurrogateSelector,
+                 TextFormattingRunProperties, WindowsIdentity/ClaimsIdentity,
+                 ToolboxItemContainer, DataSetOldBehaviour, PSObject, ResourceSet.
+               - Java: ObjectInputStream.readObject, XMLDecoder, XStream, SnakeYAML,
+                 fastjson autoType, Jackson enableDefaultTyping/activateDefaultTyping;
+                 gadget classes such as InvokerTransformer/ChainedTransformer,
+                 TemplatesImpl, JdbcRowSetImpl, BadAttributeValueExpException,
+                 and gadget libraries (commons-collections, commons-beanutils,
+                 xstream, fastjson, snakeyaml, jackson-databind, c3p0, spring-beans, rome).
+               - Trace untrusted source → deserializer/type resolver → object graph and
+                 state whether type metadata is enabled and a gadget is reachable.
 
             Managed / interop code (C# / Java / Python):
             - Managed arrays normally bounds-check and throw; focus on unmanaged/interop:

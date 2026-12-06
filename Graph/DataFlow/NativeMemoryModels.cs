@@ -17,7 +17,9 @@ public enum NativeSinkKind
     Allocation,          // malloc/calloc/realloc/alloca size arithmetic
     ArrayIndex,          // buf[attacker_index]
     PointerArithmetic,   // p + attacker_offset (recorded as context)
-    BoundsCheckBypass    // len - offset / offset + len wraps around a check
+    BoundsCheckBypass,   // len - offset / offset + len wraps around a check
+    UseAfterFree,        // freed native/interop pointer reused
+    InsecureDeserialization // untrusted serialized object graph + gadget chain
 }
 
 public enum NativeSourceKind
@@ -107,6 +109,7 @@ public sealed class NativeFlowPath
     public bool AssertOnly { get; set; }
     public bool Reachable { get; set; }
     public bool IntegerWrapRisk { get; set; }
+    public List<string> GadgetIndicators { get; set; } = new();
 
     /// <summary>Immediate caller when the flow was expanded from a call site.</summary>
     public string Caller { get; set; } = "";
@@ -158,6 +161,8 @@ public sealed class NativeFlowPath
                 : "  ✗ no bounds check on this path");
         foreach (var guard in Guards.Where(g => g.BypassRisk))
             sb.AppendLine($"  ⚠ bypassable check L{guard.Line}: {guard.Condition} — {guard.BypassReason}");
+        if (GadgetIndicators.Count > 0)
+            sb.AppendLine($"  ⚠ gadget indicators: {string.Join(", ", GadgetIndicators)}");
         if (!Reachable)
             sb.AppendLine("  ⚠ reachability from an exported entry point is not proven");
         return sb.ToString();

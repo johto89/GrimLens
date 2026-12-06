@@ -178,6 +178,7 @@ Every finding must include:
 |---|---|
 | `NativeMemoryFlowService` | C/C++ sources, arithmetic, allocation/copy/index, guards, call sites, struct layout, callbacks, return summaries |
 | `HighLevelMemoryFlowService` | C#/Java/Python managed/interop profiles using the same models |
+| `DeserializationGadgetService` | .NET/Java/Kotlin source → deserializer → object graph, gadget-type/library index ([details](deserialization-gadgets.md)) |
 | `PocSynthesizer` | common exploit-hint schema and language-specific impact wording |
 | `VulnerabilityScanner` | runs both engines, groups flows per sink, feeds reports/LLM |
 
@@ -199,11 +200,18 @@ Every finding must include:
   pointer is classified as an unmanaged copy.
 - Managed copy APIs (`Array.Copy`, `System.arraycopy`) are reported as candidates;
   unmanaged/interop paths are High severity.
+- Use-after-free is tracked through `Marshal.FreeHGlobal`, `Marshal.FreeCoTaskMem`,
+  `NativeMemory.Free` and `Unsafe.freeMemory`; a later copy using the freed pointer is
+  reported as UAF (critical for the destination, high for a source).
+- Format-string flows are reported for `String.Format`, `StringBuilder.AppendFormat`
+  and Java `String.format` when the format argument is attacker-controlled.
+- Deserialization gadget chains are handled by `DeserializationGadgetService` using
+  the same source → sink model; see [deserialization-gadgets.md](deserialization-gadgets.md).
 
 Limitations: method resolution is name/arity based (class and namespace collisions are
 approximated), the method parser is regex-based (attributes/generics/lambdas may be
-missed), and managed UAF/type confusion/format-string classes are not yet modeled by
-the engine.
+missed), and managed type confusion and allocator-mismatch classes are not yet modeled
+by the engine.
 
 ## 11. Adding a language
 

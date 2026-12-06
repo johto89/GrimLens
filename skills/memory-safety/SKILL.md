@@ -4,7 +4,7 @@ Focus: memory corruption across native and managed/interop code (C/C++/Rust unsa
 cgo/Zig, plus C#/Java/Python interop) — the bug classes behind real CVEs: integer
 overflow/truncation, OOB read/write, use-after-free, double free, allocator mismatch,
 bounds-check bypass, type confusion, format string, uninitialized memory,
-unbounded recursion.
+unbounded recursion, and insecure deserialization gadget chains (.NET/Java).
 
 ## Methodology
 1. Triage SARIF findings from Semgrep/CodeQL (C/C++ rules) and the built-in native-flow
@@ -49,6 +49,14 @@ It builds a project-wide method/call-site index, expands parameter flows through
 call sites, propagates caller capacities, tracks symbolic allocation sizes and
 `fixed`/pinned pointer provenance. The common model and language profiles are
 documented in `docs/memory-flow-standard.md`.
+
+## Deserialization gadgets (.NET / Java / Kotlin)
+`Graph/DataFlow/DeserializationGadgetService.cs` traces untrusted source → deserializer /
+type resolver → object graph. It indexes gadget types and libraries across the project and
+flags type metadata (`TypeNameHandling.All/Auto/Objects`, Jackson default typing,
+fastjson autoType). .NET gadget names follow the public
+[ysoserial.net](https://github.com/pwntester/ysoserial.net) catalogue; attribution and
+license are in `docs/third-party-notes.md`, details in `docs/deserialization-gadgets.md`.
 
 Severity: critical (write primitive / RCE chain) > high (controlled heap OOB read,
 allocator corruption) > medium (DoS, info leak) > low (guarded/theoretical).

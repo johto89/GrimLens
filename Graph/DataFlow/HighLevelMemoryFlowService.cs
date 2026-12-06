@@ -799,6 +799,7 @@ public sealed class HighLevelMemoryFlowService
     {
         HandleAssignment(text, line, method, env, sources, caps, language);
         HandleFixedPointer(text, env, caps);
+        HandleLifecycleCalls(text, line, method, env, caps, language);
         RecordCallSites(text, line, method, env, sources, caps, language, callSites);
         InspectSinks(text, line, method, env, sources, caps, guards, language, result);
         InspectIndexes(text, line, method, env, sources, caps, guards, language, result);
@@ -847,6 +848,33 @@ public sealed class HighLevelMemoryFlowService
             }
 
             callSites.Add(site);
+        }
+    }
+
+    private static void HandleLifecycleCalls(
+        string text, int line, MethodDef method, Dictionary<string, HVal> env,
+        Dictionary<string, long> caps, string language)
+    {
+        foreach (var call in FindCalls(text))
+        {
+            var name = call.Name;
+            bool isFree =
+                name.Equals("Marshal.FreeHGlobal", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("Marshal.FreeCoTaskMem", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("NativeMemory.Free", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".freeMemory", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("freeMemory", StringComparison.OrdinalIgnoreCase);
+
+            if (!isFree || call.Args.Count == 0) continue;
+
+            var pointer = ExtractBaseIdentifier(call.Args[0]);
+            if (pointer is null) continue;
+
+            if (!env.TryGetValue(pointer, out var value))
+                value = new HVal { Expr = pointer, Shape = pointer };
+
+            value.Freed = true;
+            env[pointer] = value;
         }
     }
 
@@ -1265,6 +1293,7 @@ public sealed class HighLevelMemoryFlowService
         {
             value.SymbolicCap = NormalizeSize(newArray.Groups["n"].Value, env);
             value.Unmanaged = false;
+            value.Freed = false;
         }
 
         var stack = Regex.Match(rhs, @"stackalloc\s+[A-Za-z_]\w*\s*\[\s*(?<n>[^\]]+)\s*\]",
@@ -1315,6 +1344,7 @@ public sealed class HighLevelMemoryFlowService
             {
                 value.SymbolicCap = NormalizeSize(sizeExpr, env);
                 value.Unmanaged = unmanaged;
+                value.Freed = false;
             }
         }
     }
@@ -1373,7 +1403,7 @@ public sealed class HighLevelMemoryFlowService
                 @"(?:ByteArray|UByteArray|IntArray|UIntArray|CharArray|ShortArray|LongArray|FloatArray|DoubleArray)\s*\(\s*(?<n>[^)]+)\s*\)");
             if (kotlinArray.Success)
                 EmitAllocation(kotlinArray.Groups["n"].Value, line, text, method, env, sources, caps, guards,
-                    unmanaged: false, language: "kotlin", result);
+                    unmanaged: false, language: "kotlin", result: result);
         }
     }
 
@@ -1387,41 +1417,49 @@ public sealed class HighLevelMemoryFlowService
             case "Array.Copy":
             case "Buffer.BlockCopy":
                 if (call.Args.Count >= 5)
-                    EmitCopy(call.Args[4], call.Args[2], line, text, method, env, sources, caps,
-                        guards, unmanaged: false, result);
+                    EmitCopy(call.Args[4], call.Args[0], call.Args[2], line, text, method, env, sources, caps,
+                        guards, unmanaged: false, result: result);
                 break;
 
             case "Marshal.Copy":
                 if (call.Args.Count >= 4)
                 {
                     var dst = ChooseMarshalDestination(call.Args, env, caps);
-                    EmitCopy(call.Args[^1], dst, line, text, method, env, sources, caps,
-                        guards, unmanaged: true, result);
+                    EmitCopy(call.Args[^1], call.Args[0], dst, line, text, method, env, sources, caps,
+                        guards, unmanaged: true, result: result);
                 }
                 else if (call.Args.Count == 3)
                 {
-                    EmitCopy(call.Args[2], call.Args[1], line, text, method, env, sources, caps,
-                        guards, unmanaged: true, result);
+                    EmitCopy(call.Args[2], call.Args[0], call.Args[1], line, text, method, env, sources, caps,
+                        guards, unmanaged: true, result: result);
                 }
                 break;
 
             case "Unsafe.CopyBlock":
                 if (call.Args.Count >= 3)
-                    EmitCopy(call.Args[2], call.Args[0], line, text, method, env, sources, caps,
-                        guards, unmanaged: true, result);
+                    EmitCopy(call.Args[2], call.Args[1], call.Args[0], line, text, method, env, sources, caps,
+                        guards, unmanaged: true, result: result);
+                break;
+
+            case "String.Format":
+            case "string.Format":
+            case "StringBuilder.AppendFormat":
+                if (call.Args.Count >= 1)
+                    EmitFormat(call.Args[0], line, text, method, env, sources, caps, guards,
+                        "csharp", result);
                 break;
 
             case "NativeMemory.Alloc":
             case "Marshal.AllocHGlobal":
                 if (call.Args.Count >= 1)
                     EmitAllocation(call.Args[0], line, text, method, env, sources, caps, guards,
-                        unmanaged: true, language: "csharp", result);
+                        unmanaged: true, language: "csharp", result: result);
                 break;
 
             case "ArrayPool.Rent":
                 if (call.Args.Count >= 1)
                     EmitAllocation(call.Args[0], line, text, method, env, sources, caps, guards,
-                        unmanaged: false, language: "csharp", result);
+                        unmanaged: false, language: "csharp", result: result);
                 break;
         }
     }
@@ -1457,30 +1495,36 @@ public sealed class HighLevelMemoryFlowService
         {
             case "System.arraycopy":
                 if (call.Args.Count >= 5)
-                    EmitCopy(call.Args[4], call.Args[2], line, text, method, env, sources, caps,
-                        guards, unmanaged: false, result, language: "java");
+                    EmitCopy(call.Args[4], call.Args[0], call.Args[2], line, text, method, env, sources, caps,
+                        guards, unmanaged: false, result: result, language: "java");
                 break;
 
             case "Arrays.copyOf":
                 if (call.Args.Count >= 2)
                     EmitAllocation(call.Args[1], line, text, method, env, sources, caps, guards,
-                        unmanaged: false, language: "java", result);
+                        unmanaged: false, language: "java", result: result);
                 break;
 
             case "ByteBuffer.allocate":
             case "ByteBuffer.allocateDirect":
                 if (call.Args.Count >= 1)
                     EmitAllocation(call.Args[0], line, text, method, env, sources, caps, guards,
-                        unmanaged: false, language: "java", result);
+                        unmanaged: false, language: "java", result: result);
+                break;
+
+            case "String.format":
+                if (call.Args.Count >= 1)
+                    EmitFormat(call.Args[0], line, text, method, env, sources, caps, guards,
+                        "java", result);
                 break;
 
             case var n when n.EndsWith("copyMemory", StringComparison.OrdinalIgnoreCase):
                 if (call.Args.Count >= 5)
-                    EmitCopy(call.Args[4], call.Args[2], line, text, method, env, sources, caps,
-                        guards, unmanaged: true, result, language: "java");
+                    EmitCopy(call.Args[4], call.Args[0], call.Args[2], line, text, method, env, sources, caps,
+                        guards, unmanaged: true, result: result, language: "java");
                 else if (call.Args.Count >= 3)
-                    EmitCopy(call.Args[2], call.Args[1], line, text, method, env, sources, caps,
-                        guards, unmanaged: true, result, language: "java");
+                    EmitCopy(call.Args[2], call.Args[0], call.Args[1], line, text, method, env, sources, caps,
+                        guards, unmanaged: true, result: result, language: "java");
                 break;
         }
     }
@@ -1495,8 +1539,8 @@ public sealed class HighLevelMemoryFlowService
             case "ctypes.memmove":
             case "ctypes.memset":
                 if (call.Args.Count >= 3)
-                    EmitCopy(call.Args[2], call.Args[0], line, text, method, env, sources, caps,
-                        guards, unmanaged: true, result, language: "python");
+                    EmitCopy(call.Args[2], call.Args[1], call.Args[0], line, text, method, env, sources, caps,
+                        guards, unmanaged: true, result: result, language: "python");
                 break;
 
             case "ctypes.string_at":
@@ -1508,13 +1552,13 @@ public sealed class HighLevelMemoryFlowService
             case "ctypes.create_string_buffer":
                 if (call.Args.Count >= 1)
                     EmitAllocation(call.Args[0], line, text, method, env, sources, caps, guards,
-                        unmanaged: true, language: "python", result);
+                        unmanaged: true, language: "python", result: result);
                 break;
 
             case "bytearray":
                 if (call.Args.Count >= 1)
                     EmitAllocation(call.Args[0], line, text, method, env, sources, caps, guards,
-                        unmanaged: false, language: "python", result);
+                        unmanaged: false, language: "python", result: result);
                 break;
         }
     }
@@ -1569,15 +1613,29 @@ public sealed class HighLevelMemoryFlowService
     // ── Flow emission ───────────────────────────────────────────────────
 
     private void EmitCopy(
-        string sizeExpr, string dstExpr, int line, string text, MethodDef method,
+        string sizeExpr, string srcExpr, string dstExpr, int line, string text, MethodDef method,
         Dictionary<string, HVal> env, Dictionary<string, NativeSourceRef> sources,
         Dictionary<string, long> caps, List<HGuard> guards, bool unmanaged,
         NativeAnalysisResult result, string language = "csharp")
     {
+        var dst = ExtractBaseIdentifier(dstExpr) ?? ExtractLastIdentifier(dstExpr) ?? dstExpr;
+        var src = ExtractBaseIdentifier(srcExpr) ?? ExtractLastIdentifier(srcExpr) ?? srcExpr;
+
+        bool srcFreed = env.TryGetValue(src, out var srcVal) && srcVal.Freed;
+        bool dstFreed = env.TryGetValue(dst, out var dstVal0) && dstVal0.Freed;
+        if (srcFreed)
+        {
+            EmitUseAfterFree(src, srcVal!, "src", line, text, method, sources, result, language);
+        }
+        if (dstFreed)
+        {
+            EmitUseAfterFree(dst, dstVal0!, "dst", line, text, method, sources, result, language);
+        }
+        if (srcFreed || dstFreed) return;
+
         var size = Eval(sizeExpr, line, method, env, sources, caps, language);
         if (!size.Tainted) return;
 
-        var dst = ExtractBaseIdentifier(dstExpr) ?? ExtractLastIdentifier(dstExpr) ?? dstExpr;
         long? cap = caps.TryGetValue(dst, out var c) ? c : null;
 
         env.TryGetValue(dst, out var dstVal);
@@ -1602,6 +1660,65 @@ public sealed class HighLevelMemoryFlowService
             line, text, method, sources, guards, effectiveUnmanaged, result, language);
     }
 
+    private void EmitUseAfterFree(
+        string pointer, HVal value, string role, int line, string text, MethodDef method,
+        Dictionary<string, NativeSourceRef> sources, NativeAnalysisResult result, string language)
+    {
+        if (result.Flows.Any(f =>
+                f.SinkKind == NativeSinkKind.UseAfterFree &&
+                f.SinkLine == line + 1 &&
+                f.Destination == pointer &&
+                f.SinkRole == role))
+            return;
+
+        NativeSourceRef? source = null;
+        foreach (var root in value.Roots)
+        {
+            if (sources.TryGetValue(root, out var src))
+            {
+                source = src;
+                break;
+            }
+        }
+
+        source ??= EnsureSource(sources, method, $"uaf:{method.Name}:{pointer}:{line}",
+            NativeSourceKind.Unknown, pointer, line, text, method.FilePath);
+
+        var flow = new NativeFlowPath
+        {
+            FilePath = result.FilePath,
+            Function = method.Name,
+            Language = language,
+            SinkLine = line + 1,
+            SinkCall = text.Trim(),
+            SinkKind = NativeSinkKind.UseAfterFree,
+            SinkRole = role,
+            SizeExpression = "freed pointer",
+            Destination = pointer,
+            Source = source,
+            Steps = value.Trace.Take(20).ToList(),
+            Reachable = true,
+            Confidence = 0.85f,
+            Severity = role == "dst" ? "Critical" : "High"
+        };
+
+        flow.Exploit = PocSynthesizer.Build(flow);
+        result.Flows.Add(flow);
+    }
+
+    private void EmitFormat(
+        string formatExpr, int line, string text, MethodDef method,
+        Dictionary<string, HVal> env, Dictionary<string, NativeSourceRef> sources,
+        Dictionary<string, long> caps, List<HGuard> guards, string language,
+        NativeAnalysisResult result)
+    {
+        var format = Eval(formatExpr, line, method, env, sources, caps, language);
+        if (!format.Tainted) return;
+
+        EmitFlows(NativeSinkKind.FormatString, "", "", null, format, "format", "unbounded",
+            line, text, method, sources, guards, unmanaged: false, result, language);
+    }
+
     private void EmitRead(
         string sizeExpr, string srcExpr, int line, string text, MethodDef method,
         Dictionary<string, HVal> env, Dictionary<string, NativeSourceRef> sources,
@@ -1616,7 +1733,7 @@ public sealed class HighLevelMemoryFlowService
         if (IsGuarded(size, src, cap, guards)) return;
 
         EmitFlows(NativeSinkKind.MemoryCopy, src, srcExpr, cap, size, "src", sizeExpr,
-            line, text, method, sources, guards, unmanaged: true, result, language);
+            line, text, method, sources, guards, unmanaged: true, result: result, language);
     }
 
     private void EmitAllocation(
@@ -2126,6 +2243,7 @@ public sealed class HighLevelMemoryFlowService
         public bool Checked;
         public bool Clamped;
         public bool Unmanaged;
+        public bool Freed;
         public string SymbolicCap = "";
         public long? Const;
         public string Expr = "";
@@ -2144,6 +2262,7 @@ public sealed class HighLevelMemoryFlowService
             Checked |= other.Checked;
             Clamped |= other.Clamped;
             Unmanaged |= other.Unmanaged;
+            Freed |= other.Freed;
             if (SymbolicCap.Length == 0) SymbolicCap = other.SymbolicCap;
             if (Const is null) Const = other.Const;
             else if (other.Const is not null && Const != other.Const) Const = null;

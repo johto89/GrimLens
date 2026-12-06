@@ -48,6 +48,24 @@ public static class PocSynthesizer
                     : "Potential bounds-check bypass if the function is reachable.";
                 break;
 
+            case NativeSinkKind.UseAfterFree:
+                hint.Title = "Use-after-free of native/interop pointer";
+                hint.Primitive = "Use-after-free";
+                hint.Cwe = "CWE-416";
+                hint.Impact = flow.Reachable
+                    ? "A freed native/interop pointer is reused; allocator metadata or attacker-controlled replacement data can corrupt memory, leading to RCE or info leak."
+                    : "Potential use-after-free if the function is reachable.";
+                break;
+
+            case NativeSinkKind.InsecureDeserialization:
+                hint.Title = "Insecure deserialization with gadget-chain potential";
+                hint.Primitive = "Deserialization gadget chain";
+                hint.Cwe = "CWE-502";
+                hint.Impact = flow.Reachable
+                    ? "Untrusted serialized data reaches a permissive deserializer/type resolver. With gadget classes on the classpath, this can become pre-auth RCE (object graph construction → reflection/exec)."
+                    : "Potential insecure deserialization if the entry point is reachable.";
+                break;
+
             case NativeSinkKind.FormatString:
                 hint.Title = "Attacker-controlled format string / unbounded write";
                 hint.Primitive = "Unbounded write";
@@ -138,6 +156,20 @@ public static class PocSynthesizer
             hint.Cwe = "CWE-190";
             hint.Impact = "Signed/width overflow in the check can let an out-of-range offset/length reach a managed or interop access; confirm whether the sink is an unmanaged copy.";
         }
+        else if (flow.SinkKind == NativeSinkKind.FormatString)
+        {
+            hint.Title = "Attacker-controlled format string";
+            hint.Primitive = "Format string";
+            hint.Cwe = "CWE-134";
+            hint.Impact = "Attacker-controlled format placeholders can leak values or trigger exceptions; native memory corruption is possible only if the formatter reaches an unsafe interop sink.";
+        }
+        else if (flow.SinkKind == NativeSinkKind.UseAfterFree)
+        {
+            hint.Title = "Use-after-free of native/interop pointer";
+            hint.Primitive = "Use-after-free";
+            hint.Cwe = "CWE-416";
+            hint.Impact = "The pointer was freed and is reused before reallocation; allocator metadata or replaced contents can corrupt memory or leak data.";
+        }
     }
 
     private static string BuildPocShape(NativeFlowPath flow)
@@ -152,6 +184,28 @@ public static class PocSynthesizer
                    "(e.g. offset > len in 'len - offset', or offset + len overflows); the check returns true " +
                    "while the real access is out of bounds. Confirm the type widths and the earlier invariant " +
                    "that offset <= len.";
+        }
+
+        if (flow.SinkKind == NativeSinkKind.UseAfterFree)
+        {
+            return $"Trigger a free of '{flow.Destination}', then reach this sink before the pointer is " +
+                   "reallocated or nulled. Place attacker-controlled bytes in the freed region if the allocator " +
+                   "reuses it, and confirm the second use is reachable on the same path.";
+        }
+
+        if (flow.SinkKind == NativeSinkKind.FormatString)
+        {
+            return $"Make the format string at '{flow.SizeExpression}' attacker-controlled, then include " +
+                   "placeholders that read stack/heap values or trigger exceptions; if the formatter reaches " +
+                   "an unsafe interop call, include %n-style writes as well.";
+        }
+
+        if (flow.SinkKind == NativeSinkKind.InsecureDeserialization)
+        {
+            return $"Send a serialized object graph to '{flow.SinkCall.Trim()}' containing a gadget type " +
+                   "available on the classpath (e.g. a transformer/exec/reflection chain). Use a serializer " +
+                   "that carries type information, or poison the type resolver/binder so the gadget is instantiated. " +
+                   "Gadget indicators: " + string.Join(", ", flow.GadgetIndicators.DefaultIfEmpty("none found")) + ".";
         }
 
         string target;
@@ -291,6 +345,19 @@ public static class PocSynthesizer
 
         if (flow.SinkKind == NativeSinkKind.BoundsCheckBypass)
             parts.Add("Verify the arithmetic type/width in the check and the invariant before it (e.g. offset <= len). A check is only sound if the subtraction/addition cannot wrap.");
+
+        if (flow.SinkKind == NativeSinkKind.UseAfterFree)
+            parts.Add("Confirm the free and the reuse are reachable on the same path without reallocation, and that the allocator can be groomed with attacker data.");
+
+        if (flow.SinkKind == NativeSinkKind.FormatString)
+            parts.Add("Confirm the format string is attacker-controlled and the formatter is a memory-unsafe/interop implementation; managed formatters usually throw rather than corrupt memory.");
+
+        if (flow.SinkKind == NativeSinkKind.InsecureDeserialization)
+        {
+            parts.Add("Confirm the deserializer accepts untrusted bytes, type information is enabled (TypeNameHandling / default typing / autoType / readObject), and a gadget class is reachable on the classpath.");
+            if (flow.GadgetIndicators.Count > 0)
+                parts.Add($"Gadget indicators: {string.Join(", ", flow.GadgetIndicators)}.");
+        }
 
         if (IsManagedLanguage(flow.Language))
             parts.Add("Managed code normally throws instead of corrupting memory; confirm the path uses Unmanaged/Unsafe/Marshal/P-Invoke or otherwise bypasses runtime bounds checks.");

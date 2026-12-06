@@ -78,6 +78,7 @@ All prompts, rules and output are in English.
 | Language coverage | All 48 languages in `patterns.json` map to allowed extensions and pattern aliases; coverage audited in [pattern-language-coverage.md](docs/pattern-language-coverage.md). |
 | Native memory flows | C/C++ buffer-overflow engine: source → size arithmetic → sink, multi-path + call-site enumeration, include-aware resolution, context-sensitive callback pairing, struct callbacks/tables, interprocedural return summaries, bounds-check bypass (`offset+len`, `len-offset`, `CheckAvailable`), guard/assert analysis, and deterministic exploit hints. |
 | Managed/interop flows | C#/Java/Kotlin/Python tracing with the same model: managed copies are candidates; Unsafe/Marshal/NativeMemory/stackalloc/P-Invoke and ctypes paths are unmanaged corruption candidates. Project-wide interprocedural parameter expansion, symbolic allocation-size equality, and fixed/pinned pointer provenance are included ([standard](docs/memory-flow-standard.md)). |
+| Deserialization gadgets | Project-wide .NET/Java/Kotlin pass: untrusted source → permissive deserializer/type resolver → object graph, with gadget-type and library indicators compiled from the public [ysoserial.net](https://github.com/pwntester/ysoserial.net) catalogue ([details](docs/deserialization-gadgets.md), [third-party notes](docs/third-party-notes.md)). |
 
 ### Models and providers
 
@@ -697,6 +698,10 @@ GrimLens/
   ported to .NET 8.
 - **[RedTeamAgents](https://github.com/johto89/RedTeamAgents)** — interactive CLI model selection
   pattern adapted from this project.
+- **[ysoserial.net](https://github.com/pwntester/ysoserial.net)** by Alvaro Muñoz (MIT) — public
+  .NET gadget-chain catalogue used as a reference for gadget type names, serializer coverage and
+  exploitation methodology. No generator or payload code is copied; see
+  [third-party notes](docs/third-party-notes.md).
 
 ---
 
