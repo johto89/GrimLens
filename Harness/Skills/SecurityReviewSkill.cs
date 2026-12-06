@@ -110,7 +110,7 @@ public sealed class SecurityReviewSkill : IReviewSkill
 
             - JavaScript/TypeScript (Node/browser): prototype pollution (merge/assign of user
               keys), DOM XSS sinks (innerHTML, dangerouslySetInnerHTML, v-html, document.write),
-              eval/new Function, child_process with template strings, sqlite3raw / mysql query
+              eval/new Function, child_process with template strings, raw DB driver query
               concat, JWT alg confusion, ReDoS, path traversal in res.sendFile/fs paths,
               secrets in frontend bundles
             - Python: pickle/joblib load of untrusted data, yaml.load without SafeLoader,
@@ -132,7 +132,7 @@ public sealed class SecurityReviewSkill : IReviewSkill
             - Go: exec.Command with concatenated args, text/template where html/template needed,
               http.FileServer without path cleaning, unchecked errors hiding auth failures,
               goroutine data races on shared state
-            - Swift/Objective-C (mobile): plaintext storage in UserDefaults/SQLite, hardcoded
+            - Swift/Objective-C (mobile): plaintext storage in preferences/local DB, hardcoded
               API keys in app binary, ATS disabled, pasteboard leakage, weak keychain ACLs
             - SQL/PL: dynamic EXEC string concat, privilege grants in migrations
             - IaC/configs (Terraform/Docker/K8s/.env): secrets committed, :latest tags,

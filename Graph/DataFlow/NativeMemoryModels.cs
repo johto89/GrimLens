@@ -16,7 +16,8 @@ public enum NativeSinkKind
     FormatString,        // printf-family with attacker-controlled format
     Allocation,          // malloc/calloc/realloc/alloca size arithmetic
     ArrayIndex,          // buf[attacker_index]
-    PointerArithmetic    // p + attacker_offset (recorded as context)
+    PointerArithmetic,   // p + attacker_offset (recorded as context)
+    BoundsCheckBypass    // len - offset / offset + len wraps around a check
 }
 
 public enum NativeSourceKind
@@ -80,12 +81,15 @@ public sealed class NativeGuard
     public bool EarlyExit { get; set; }
     public bool PositiveScope { get; set; }
     public bool IsAssert { get; set; }
+    public bool BypassRisk { get; set; }
+    public string BypassReason { get; set; } = "";
 }
 
 public sealed class NativeFlowPath
 {
     public string FilePath { get; set; } = "";
     public string Function { get; set; } = "";
+    public string Language { get; set; } = "c";
     public int SinkLine { get; set; }
     public string SinkCall { get; set; } = "";
     public NativeSinkKind SinkKind { get; set; }
@@ -152,6 +156,8 @@ public sealed class NativeFlowPath
             : AssertOnly
                 ? "  ⚠ assert-only check (removed under NDEBUG)"
                 : "  ✗ no bounds check on this path");
+        foreach (var guard in Guards.Where(g => g.BypassRisk))
+            sb.AppendLine($"  ⚠ bypassable check L{guard.Line}: {guard.Condition} — {guard.BypassReason}");
         if (!Reachable)
             sb.AppendLine("  ⚠ reachability from an exported entry point is not proven");
         return sb.ToString();

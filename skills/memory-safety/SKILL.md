@@ -1,9 +1,10 @@
 # Memory Safety Skill
 
-Focus: memory corruption in native code (C/C++/Rust unsafe/Go cgo/Zig) — the bug classes
-behind real parser CVEs: integer overflow/truncation, OOB read/write, use-after-free,
-double free, allocator mismatch, bounds-check bypass, type confusion, format string,
-uninitialized memory, unbounded recursion.
+Focus: memory corruption across native and managed/interop code (C/C++/Rust unsafe/Go
+cgo/Zig, plus C#/Java/Python interop) — the bug classes behind real CVEs: integer
+overflow/truncation, OOB read/write, use-after-free, double free, allocator mismatch,
+bounds-check bypass, type confusion, format string, uninitialized memory,
+unbounded recursion.
 
 ## Methodology
 1. Triage SARIF findings from Semgrep/CodeQL (C/C++ rules) and the built-in native-flow
@@ -13,7 +14,10 @@ uninitialized memory, unbounded recursion.
 3. Trace every arithmetic step from that field to a memcpy/memmove/sprintf/realloc/index sink:
    multiplication, left shift, signed/unsigned conversion, 64→32 truncation.
 4. Hunt validation bypass: threshold-gated checks, assert-only checks (gone under NDEBUG),
-   precedence bugs, temporary bounds inflation.
+   precedence bugs, temporary bounds inflation. Also audit the check arithmetic itself:
+   unsigned `len - offset` (offset > len), `offset + len` overflow, multiplication/shift
+   in comparisons, and helper checks like `CheckAvailable()` whose return expression
+   subtracts unsigned parameters.
 5. Enumerate **every** distinct source→sink path for a sink — one per parameter, read call,
    self-describing field, and caller. Do not stop at the first. Report the flow count.
 6. Expand parameter flows through every call site (call chain `main → wrapper → parse`).
@@ -36,6 +40,12 @@ uninitialized memory, unbounded recursion.
 - a deterministic `ExploitHint` (primitive, CWE, PoC shape, constraints, overflow bytes)
 - guard analysis that drops paths provably bounded by `if (n > sizeof(buf)) return;`
   and flags `assert`-only checks.
+
+## Managed/interop flow
+`Graph/DataFlow/HighLevelMemoryFlowService.cs` applies the same model to C#/Java/Python:
+managed array copies are candidates, while `Unsafe`/`Marshal`/`NativeMemory`/`stackalloc`
+(C#), `Unsafe.copyMemory` (Java) and `ctypes` (Python) are the unmanaged corruption paths.
+The common model and language profiles are documented in `docs/memory-flow-standard.md`.
 
 Severity: critical (write primitive / RCE chain) > high (controlled heap OOB read,
 allocator corruption) > medium (DoS, info leak) > low (guarded/theoretical).

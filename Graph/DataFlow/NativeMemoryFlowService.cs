@@ -258,6 +258,7 @@ public sealed class NativeMemoryFlowService
 
         ResolveIncludes(cache, ct);
 
+        CollectUnsafeCheckFunctions(cache, ct);
         CollectVariableFunctionPointerBindings(cache, ct);
         CollectFieldFunctionPointerBindings(cache, ct);
         CollectTableFunctionPointerBindings(cache, ct);
@@ -399,6 +400,45 @@ public sealed class NativeMemoryFlowService
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    private static void CollectUnsafeCheckFunctions(ProjectCache cache, CancellationToken ct)
+    {
+        foreach (var pf in cache.Files.Values)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            foreach (var fn in pf.Functions)
+            {
+                bool looksLikeCheck = Regex.IsMatch(fn.Name,
+                    @"check|avail|valid|ensure|bound|verify",
+                    RegexOptions.IgnoreCase);
+                bool anyUnsignedParam = fn.Params.Any(p => p.IsUnsigned);
+
+                if (!looksLikeCheck && !anyUnsignedParam)
+                    continue;
+
+                for (int i = fn.BodyStart; i <= fn.BodyEnd && i < pf.Lines.Length; i++)
+                {
+                    foreach (Match m in Regex.Matches(pf.Lines[i],
+                                 @"\breturn\s+(?<expr>[^;{}]+)",
+                                 RegexOptions.None, TimeSpan.FromMilliseconds(100)))
+                    {
+                        var expr = m.Groups["expr"].Value.Trim();
+                        if (!Regex.IsMatch(expr, @"[-+*]|<<")) continue;
+                        if (!Regex.IsMatch(expr, @"<=|>=|<|>|==|!=")) continue;
+                        if (!anyUnsignedParam) continue;
+
+                        cache.UnsafeCheckFunctions[fn.Name] =
+                            $"return expression uses unsigned arithmetic that may wrap: {expr}";
+                        break;
+                    }
+
+                    if (cache.UnsafeCheckFunctions.ContainsKey(fn.Name))
+                        break;
                 }
             }
         }
@@ -1497,6 +1537,7 @@ public sealed class NativeMemoryFlowService
     {
         FilePath = f.FilePath,
         Function = f.Function,
+        Language = f.Language,
         SinkLine = f.SinkLine,
         SinkCall = f.SinkCall,
         SinkKind = f.SinkKind,
@@ -1788,6 +1829,30 @@ public sealed class NativeMemoryFlowService
         return map;
     }
 
+    private static HashSet<string> CollectUnsignedVars(string[] lines, FuncDef fn)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var p in fn.Params)
+        {
+            if (p.IsUnsigned)
+                set.Add(p.Name);
+        }
+
+        for (int i = fn.BodyStart; i <= fn.BodyEnd && i < lines.Length; i++)
+        {
+            foreach (Match m in Regex.Matches(lines[i],
+                         @"\b(?<type>[A-Za-z_]\w*(?:\s+[A-Za-z_]\w*)?)\s*\*?\s+(?<var>[A-Za-z_]\w*)",
+                         RegexOptions.None, TimeSpan.FromMilliseconds(100)))
+            {
+                if (IsUnsignedType(m.Groups["type"].Value))
+                    set.Add(m.Groups["var"].Value);
+            }
+        }
+
+        return set;
+    }
+
     private static HashSet<string> CollectPointerVars(string[] lines, FuncDef fn)
     {
         var set = new HashSet<string>(StringComparer.Ordinal);
@@ -2030,6 +2095,7 @@ public sealed class NativeMemoryFlowService
                 IsPointer = isPointer,
                 IsArray = isArray,
                 ArraySize = arraySize,
+                IsUnsigned = IsUnsignedType(type),
                 IsLengthLike = IsLengthName(name) || IsLengthType(type)
             });
         }
@@ -2149,6 +2215,7 @@ public sealed class NativeMemoryFlowService
 
         frame.VarStructs = CollectVariableStructTypes(lines, fn, structs);
         frame.PointerVars = CollectPointerVars(lines, fn);
+        frame.UnsignedVars = CollectUnsignedVars(lines, fn);
 
         if (project != null)
         {
@@ -2212,6 +2279,114 @@ public sealed class NativeMemoryFlowService
         }
 
         return frame;
+    }
+
+    private void EmitCheckBypassFindings(
+        string condition, string text, int line, AnalysisFrame frame, NativeAnalysisResult result)
+    {
+        if (frame.Project is null) return;
+
+        foreach (var call in FindCalls(condition))
+        {
+            if (call.Name is null) continue;
+            if (!frame.Project.UnsafeCheckFunctions.TryGetValue(call.Name, out var reason))
+                continue;
+
+            var source = ResolveCheckSource(call.Args, frame, line, text, call.Name);
+            AddCheckBypassFlow(condition, text, line, frame, result, source, reason);
+        }
+
+        if (Regex.IsMatch(condition, @"(<=|>=|<|>|==|!=)") &&
+            ContainsUnsafeUnsignedArithmetic(condition, frame))
+        {
+            var source = ResolveCheckSource(
+                new List<string> { condition }, frame, line, text, "check");
+            AddCheckBypassFlow(condition, text, line, frame, result, source,
+                "bounds check uses unsigned addition/subtraction/multiplication that may wrap");
+        }
+    }
+
+    private static bool ContainsUnsafeUnsignedArithmetic(string condition, AnalysisFrame frame)
+    {
+        var clean = Regex.Replace(condition, @"(\+\+|--|->)", " ");
+
+        if (!Regex.IsMatch(clean, @"[+\-*]|<<"))
+            return false;
+
+        foreach (Match m in Regex.Matches(clean, @"\b[A-Za-z_]\w*\b"))
+        {
+            var id = m.Value;
+            if (frame.UnsignedVars.Contains(id)) return true;
+            if (frame.Env.TryGetValue(id, out var v) &&
+                (v.Tainted || v.HasMulOrShift || v.HasCastDown))
+                return true;
+        }
+
+        return false;
+    }
+
+    private NativeSourceRef ResolveCheckSource(
+        IReadOnlyList<string> args, AnalysisFrame frame, int line, string text, string label)
+    {
+        foreach (var arg in args)
+        {
+            var v = Eval(arg, frame, line, text);
+            foreach (var root in v.Roots)
+            {
+                if (frame.Sources.TryGetValue(root, out var src))
+                    return src;
+            }
+        }
+
+        var variable = args.Count > 0
+            ? ExtractLastIdentifier(args[0]) ?? label
+            : label;
+
+        var created = EnsureSource(frame.Sources, frame.Fn,
+            $"check:{frame.Fn.Name}:{label}:{line}",
+            NativeSourceKind.Unknown, variable, line, text);
+        created.External = frame.Fn.Params.Any(p => p.Name == variable);
+        return created;
+    }
+
+    private void AddCheckBypassFlow(
+        string condition, string text, int line, AnalysisFrame frame,
+        NativeAnalysisResult result, NativeSourceRef source, string reason)
+    {
+        if (result.Flows.Any(f =>
+                f.SinkKind == NativeSinkKind.BoundsCheckBypass &&
+                f.SinkLine == line + 1 &&
+                f.SizeExpression == condition))
+            return;
+
+        var flow = new NativeFlowPath
+        {
+            FilePath = frame.Fn.FilePath,
+            Function = frame.Fn.Name,
+            SinkLine = line + 1,
+            SinkCall = text.Trim(),
+            SinkKind = NativeSinkKind.BoundsCheckBypass,
+            SinkRole = "check",
+            SizeExpression = condition,
+            Destination = "",
+            Source = source,
+            Reachable = frame.Fn.Reachable,
+            Confidence = 0.62f,
+            Guards = new List<NativeGuard>
+            {
+                new()
+                {
+                    Line = line + 1,
+                    Condition = condition,
+                    BypassRisk = true,
+                    BypassReason = reason
+                }
+            }
+        };
+
+        flow.Severity = ComputeSeverity(flow, null);
+        flow.Exploit = PocSynthesizer.Build(flow);
+        result.Flows.Add(flow);
     }
 
     private void ProcessStatementBody(
@@ -2293,6 +2468,7 @@ public sealed class NativeMemoryFlowService
                 var cond = ExtractCondition(text, "if");
                 if (cond != null)
                 {
+                    EmitCheckBypassFindings(cond, text, line, frame, result);
                     int close = FindConditionClose(text, "if");
                     var rest = close >= 0 && close + 1 < text.Length
                         ? text[(close + 1)..].Trim()
@@ -2351,6 +2527,25 @@ public sealed class NativeMemoryFlowService
                 text.StartsWith("do"))
             {
                 HandleLoop(text, line, frame, depth, blockGuards);
+
+                string? loopKeyword = text.StartsWith("for") ? "for" :
+                    text.StartsWith("while") ? "while" : null;
+                if (loopKeyword != null)
+                {
+                    var loopCondition = ExtractCondition(text, loopKeyword);
+                    if (loopCondition != null)
+                    {
+                        var condition = loopCondition;
+                        if (loopKeyword == "for")
+                        {
+                            var parts = SplitTopLevel(loopCondition, ';');
+                            if (parts.Count >= 2)
+                                condition = parts[1].Trim();
+                        }
+                        EmitCheckBypassFindings(condition, text, line, frame, result);
+                    }
+                }
+
                 if (text.Contains('{'))
                 {
                     depth++;
@@ -2358,8 +2553,7 @@ public sealed class NativeMemoryFlowService
                 }
 
                 // Single-statement loop body: for (...) memcpy(...);
-                string? keyword = text.StartsWith("for") ? "for" :
-                    text.StartsWith("while") ? "while" : null;
+                string? keyword = loopKeyword;
                 if (keyword != null)
                 {
                     int close = FindConditionClose(text, keyword);
@@ -3545,6 +3739,11 @@ public sealed class NativeMemoryFlowService
         {
             NativeSinkKind.UnboundedCopy or NativeSinkKind.FormatString => "Critical",
             NativeSinkKind.Allocation => "High",
+            NativeSinkKind.BoundsCheckBypass =>
+                flow.Source.External ||
+                flow.Source.Kind is NativeSourceKind.ReadCall or NativeSourceKind.StructField
+                    ? "High"
+                    : "Medium",
             NativeSinkKind.ArrayIndex => capacity is not null ? "High" : "Medium",
             NativeSinkKind.MemoryCopy => capacity is not null ? "Critical" : "High",
             _ => "Medium"
@@ -3896,6 +4095,14 @@ public sealed class NativeMemoryFlowService
                t.Contains("dword") || t.Contains("word");
     }
 
+    private static bool IsUnsignedType(string type)
+    {
+        var t = type.ToLowerInvariant();
+        return t.Contains("unsigned") || t.Contains("uint") || t.Contains("size_t") ||
+               t.Contains("idx_t") || t.Contains("u32") || t.Contains("u64") ||
+               t.Contains("dword") || t.Contains("word") || t.Contains("byte");
+    }
+
     private static bool IsTypeKeyword(string id) => id is
         "char" or "short" or "int" or "long" or "float" or "double" or "unsigned" or "signed" or
         "void" or "const" or "volatile" or "static" or "struct" or "union" or "enum" or "typedef" or
@@ -4181,6 +4388,7 @@ public sealed class NativeMemoryFlowService
         public Dictionary<string, List<string>> FuncPtrs = new(StringComparer.Ordinal);
         public Dictionary<string, Dictionary<long, string>> TablePtrs = new(StringComparer.Ordinal);
         public Dictionary<string, string> SymbolicCaps = new(StringComparer.Ordinal);
+        public HashSet<string> UnsignedVars = new(StringComparer.Ordinal);
         public HashSet<string> FunctionNames = new(StringComparer.Ordinal);
     }
 
@@ -4286,6 +4494,7 @@ public sealed class NativeMemoryFlowService
         public Dictionary<string, List<string>> TableFuncPtrTargets = new(StringComparer.Ordinal);
         public Dictionary<string, Dictionary<long, string>> TableFuncPtrByIndex = new(StringComparer.Ordinal);
         public Dictionary<string, ReturnSummary> ReturnSummaries = new(StringComparer.Ordinal);
+        public Dictionary<string, string> UnsafeCheckFunctions = new(StringComparer.Ordinal);
         public HashSet<string> FunctionPointerFieldNames = new(StringComparer.Ordinal);
         public Dictionary<string, NativeAnalysisResult> ResultsByFile = new(StringComparer.OrdinalIgnoreCase);
         private readonly object _callSiteLock = new();
@@ -4501,6 +4710,7 @@ public sealed class NativeMemoryFlowService
         public bool IsPointer;
         public bool IsArray;
         public bool IsFunctionPointer;
+        public bool IsUnsigned;
         public long? ArraySize;
         public bool IsLengthLike;
     }

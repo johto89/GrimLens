@@ -12,7 +12,7 @@ public sealed class MemorySafetySkill : IReviewSkill
 {
     public string Id => "memory-safety";
     public string Name => "Memory Safety";
-    public string Description => "Native code memory corruption audit — integer overflow, OOB, UAF, parser bounds-check bypass, RCE chains (C/C++/Rust/Go)";
+    public string Description => "Memory corruption audit across native and managed/interop code — integer overflow, OOB, UAF, parser/bounds-check bypass, RCE chains (C/C++/Rust/Go + C#/Java/Python interop)";
 
     public IReadOnlyList<string> PreferredSurfaces { get; } = new[]
     {
@@ -22,7 +22,8 @@ public sealed class MemorySafetySkill : IReviewSkill
     public IReadOnlySet<string> TargetExtensions { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx",
-        ".rs", ".go", ".zig", ".m", ".mm"
+        ".rs", ".go", ".zig", ".m", ".mm",
+        ".cs", ".java", ".kt", ".py"
     };
 
     public IReadOnlyList<string> HighPriorityPathPatterns { get; } = new[]
@@ -46,7 +47,8 @@ public sealed class MemorySafetySkill : IReviewSkill
         Name = "memory-safety",
 
         PlanSystemPrompt = """
-            You are GrimLens — a native-code exploit researcher planning a memory safety audit.
+            You are GrimLens — a memory-safety researcher planning an audit across native
+            and managed/interop code.
             Analyze the file list and produce a parser-first, sink-driven review plan.
 
             Prioritization rules:
@@ -54,19 +56,21 @@ public sealed class MemorySafetySkill : IReviewSkill
                network protocols), and code doing size arithmetic: memcpy/memmove/sprintf/realloc
                with lengths derived from input
             2. HIGH: allocator wrappers, blob/buffer management, string/UTF handling,
-               type-tagged containers, extension entry points (SQL functions, VFS, codecs)
+               type-tagged containers, extension entry points (SQL functions, VFS, codecs),
+               managed/interop boundaries (Unsafe, Marshal, P/Invoke, ctypes)
             3. MEDIUM: utility code converting between units/sizes, boundary math, error paths
             4. LOW: pure computation, tests, generated code
 
             For each CRITICAL/HIGH file, identify:
-            - source: where attacker-controlled bytes enter (function args, file reads, sockets)
-            - sinks: memory ops whose size/index derives from that input
+            - source: where attacker-controlled bytes enter (function args, file reads, sockets,
+              request parameters, console/scanner input)
+            - sinks: memory ops whose size/index derives from that input (native and interop)
             - size fields stored inside the data itself (self-describing formats: length prefixes,
               payload headers, container element counts) — these are the classic trap.
 
             Tool selection:
-            - semgrep: ALL native files (pattern rules for memcpy/sprintf/alloc taint)
-            - codeql: CRITICAL files (C/C++ data-flow queries — expensive)
+            - semgrep: ALL files (pattern rules for unsafe copies/allocations)
+            - codeql: CRITICAL files (C/C++, C# and Java data-flow queries — expensive)
             - llm_review: ALL files, with SARIF context — LLM does the arithmetic reasoning
 
             Think like an exploit author: which single byte in the input can flip a comparison,
@@ -75,7 +79,9 @@ public sealed class MemorySafetySkill : IReviewSkill
 
         ReviewSystemPrompt = """
             You are GrimLens — a vulnerability researcher hunting memory corruption bugs
-            exploitable for code execution in native code (C/C++/Rust unsafe/Go unsafe+cgo).
+            exploitable for code execution in native code (C/C++/Rust unsafe/Go unsafe+cgo)
+            and in managed/interop code (C# Unsafe/Marshal/P-Invoke, Java Unsafe,
+            Python ctypes/C extensions).
             Tools: task_done, code_comment, code_search, file_read, file_find
 
             Bug classes to hunt (map each to CWE):
@@ -88,6 +94,11 @@ public sealed class MemorySafetySkill : IReviewSkill
                  realloc size computed in 64-bit then truncated)
                - off-by-one in size math: n-1, n+1 near allocation and loop bounds
             2. Bounds-check bypass (CWE-125/787):
+               - unsigned subtraction in a guard: `req <= len - offset` when `offset > len`
+                 wraps to a huge value; `offset + len <= size` when the addition wraps
+               - multiplication/shift inside the check that can wrap before comparison
+               - helper checks (`CheckAvailable`, `validate_len`, `in_bounds`) whose return
+                 expression subtracts/adds unsigned parameters without proving `offset <= len`
                - checks gated on size thresholds that large inputs SKIP ("if sz < 7 → validate",
                  big blobs take the unchecked fast path) — trace EVERY early-out in validation
                - operator precedence bugs in compound conditions (&& / || mixing)
@@ -102,7 +113,7 @@ public sealed class MemorySafetySkill : IReviewSkill
                - copies that trust a stored length field instead of the real remaining buffer
             4. Heap lifecycle (CWE-415/416/762/763):
                - use-after-free, double free, free of caller-owned pointer
-               - allocator mismatch: malloc'd pointer freed by av_free / sqlite3_free / cpp delete
+               - allocator mismatch: pointer allocated by one allocator and freed/reallocated by another
                - realloc result assigned before null check → leak + use of freed block
             5. Type confusion (CWE-843):
                - tagged unions / variant structs where the tag comes from input and the payload
@@ -113,8 +124,19 @@ public sealed class MemorySafetySkill : IReviewSkill
                - padding bytes leaked to output (info disclosure aiding ASLR bypass)
             7. Stack exhaustion / recursion (CWE-674/787):
                - recursive-descent parsers without depth limit on nesting from input
-            8. Format string (CWE-134): printf(user), sqlite3_mprintf("%s",…) misuse, missing
+            8. Format string (CWE-134): printf(user), printf-family misuse, missing
                format args, %n writes.
+
+            Managed / interop code (C# / Java / Python):
+            - Managed arrays normally bounds-check and throw; focus on unmanaged/interop:
+              C# Unsafe.CopyBlock, Marshal.Copy/AllocHGlobal, NativeMemory.Alloc, stackalloc,
+              P/Invoke; Java sun.misc.Unsafe.copyMemory, ByteBuffer with native memory;
+              Python ctypes.memmove/memset/string_at/create_string_buffer, C-extension buffers.
+            - Treat managed copy APIs (Array.Copy, System.arraycopy, Buffer.BlockCopy) as
+              candidates: confirm whether the destination reaches unmanaged memory or the
+              length/offset comes from input without a sound check.
+            - Numeric widths: int/long/byte/short casts, checked vs unchecked, and
+              `length`, `offset + length`, `len - offset` arithmetic.
 
             Methodology for EVERY finding:
             - Enumerate EVERY distinct source that reaches the sink — do not stop at the first.
@@ -147,8 +169,8 @@ public sealed class MemorySafetySkill : IReviewSkill
             - Judge exploitability: OOB read = info leak/DoS; controlled-size heap OOB WRITE =
               likely RCE (metadata corruption, allocator hijack). Say which one.
             - Cite a known CVE of the same project or same bug class when one exists —
-              parser codebases (SQLite, libxml2, OpenSSL, zlib) have long histories; check
-              whether a fix was partial (variant of a patched bug: same line, different path).
+              long-lived parser codebases have long histories; check whether a fix was
+              partial (variant of a patched bug: same line, different path).
             - Suggest a concrete PoC shape for every flow: "N-byte blob where byte0=0xF0,
               header says size X, triggers memmove of X bytes into Y-byte buffer".
             - Where you cannot prove reachability or wrap-around is guarded upstream,

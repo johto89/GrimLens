@@ -39,6 +39,15 @@ public static class PocSynthesizer
                     : "Out-of-bounds access if the function is reachable from an exported entry point.";
                 break;
 
+            case NativeSinkKind.BoundsCheckBypass:
+                hint.Title = "Bounds-check bypass via integer wrap/underflow";
+                hint.Primitive = "Bounds-check bypass";
+                hint.Cwe = "CWE-190";
+                hint.Impact = flow.Reachable
+                    ? "The guard expression can wrap on unsigned arithmetic, making the check pass for an out-of-range offset/length; the following access becomes an OOB read/write primitive."
+                    : "Potential bounds-check bypass if the function is reachable.";
+                break;
+
             case NativeSinkKind.FormatString:
                 hint.Title = "Attacker-controlled format string / unbounded write";
                 hint.Primitive = "Unbounded write";
@@ -74,6 +83,9 @@ public static class PocSynthesizer
             hint.Impact = "Out-of-bounds read; leaks heap/stack contents (ASLR or pointer disclosure) or crashes the process.";
         }
 
+        if (IsManagedLanguage(flow.Language))
+            ApplyManagedHint(flow, hint);
+
         hint.PocShape = BuildPocShape(flow);
         hint.Constraints = BuildConstraints(flow);
         hint.FuzzTarget = flow.Reachable
@@ -82,11 +94,64 @@ public static class PocSynthesizer
         return hint;
     }
 
+    private static bool IsManagedLanguage(string language) =>
+        language.Equals("csharp", StringComparison.OrdinalIgnoreCase) ||
+        language.Equals("java", StringComparison.OrdinalIgnoreCase) ||
+        language.Equals("python", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsUnmanagedSink(NativeFlowPath flow) =>
+        Regex.IsMatch(flow.SinkCall,
+            @"\b(Marshal|Unsafe|NativeMemory|stackalloc|ctypes|memmove|memset|string_at|AllocHGlobal|copyMemory|CopyBlock)\b",
+            RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+
+    private static void ApplyManagedHint(NativeFlowPath flow, ExploitHint hint)
+    {
+        bool unmanaged = IsUnmanagedSink(flow);
+
+        if (flow.SinkKind is NativeSinkKind.MemoryCopy or NativeSinkKind.UnboundedCopy)
+        {
+            hint.Title = unmanaged
+                ? "Unmanaged/interop copy with attacker-controlled size"
+                : "Managed copy with attacker-controlled length";
+            hint.Primitive = unmanaged ? "Unmanaged out-of-bounds write/read" : "Length/offset taint";
+            hint.Cwe = flow.SinkRole == "src" ? "CWE-125" : "CWE-787";
+            hint.Impact = unmanaged
+                ? "The copy reaches unmanaged memory (P/Invoke, Unsafe, Marshal or ctypes); a wrapped length/offset can corrupt native memory or read out of bounds."
+                : "Managed runtimes normally bounds-check arrays and throw instead of corrupting memory. Verify whether this copy reaches unmanaged memory or bypasses checks through Unsafe/Marshal/P/Invoke.";
+        }
+        else if (flow.SinkKind == NativeSinkKind.Allocation)
+        {
+            hint.Title = unmanaged
+                ? "Unmanaged allocation with wrapped size"
+                : "Managed allocation with attacker-controlled size";
+            hint.Primitive = "Size arithmetic / integer wrap";
+            hint.Cwe = "CWE-190";
+            hint.Impact = unmanaged
+                ? "An unmanaged allocation receives a wrapped size; later writes can corrupt the native heap."
+                : "Managed allocation may throw OutOfMemory/Overflow instead of corrupting memory; confirm the buffer is later wrapped by Unsafe/Marshal/P-Invoke.";
+        }
+        else if (flow.SinkKind == NativeSinkKind.BoundsCheckBypass)
+        {
+            hint.Title = "Managed bounds-check bypass via integer wrap";
+            hint.Primitive = "Bounds-check bypass";
+            hint.Cwe = "CWE-190";
+            hint.Impact = "Signed/width overflow in the check can let an out-of-range offset/length reach a managed or interop access; confirm whether the sink is an unmanaged copy.";
+        }
+    }
+
     private static string BuildPocShape(NativeFlowPath flow)
     {
         var cap = flow.DestinationCapacity;
         var overflow = flow.OverflowBytes;
         long deltaValue = overflow is long d0 ? d0 : 0;
+
+        if (flow.SinkKind == NativeSinkKind.BoundsCheckBypass)
+        {
+            return $"Craft offset/length values so the check '{flow.SizeExpression}' wraps on unsigned arithmetic " +
+                   "(e.g. offset > len in 'len - offset', or offset + len overflows); the check returns true " +
+                   "while the real access is out of bounds. Confirm the type widths and the earlier invariant " +
+                   "that offset <= len.";
+        }
 
         string target;
         if (deltaValue > 0 && cap is long c)
@@ -222,6 +287,12 @@ public static class PocSynthesizer
 
         if (flow.SinkKind == NativeSinkKind.Allocation)
             parts.Add("Confirm that a later access uses a different size/index expression; if every access uses the same wrapped expression, the allocation is undersized but not overflowed (same-expression wrap alone is not exploitable).");
+
+        if (flow.SinkKind == NativeSinkKind.BoundsCheckBypass)
+            parts.Add("Verify the arithmetic type/width in the check and the invariant before it (e.g. offset <= len). A check is only sound if the subtraction/addition cannot wrap.");
+
+        if (IsManagedLanguage(flow.Language))
+            parts.Add("Managed code normally throws instead of corrupting memory; confirm the path uses Unmanaged/Unsafe/Marshal/P-Invoke or otherwise bypasses runtime bounds checks.");
 
         if (flow.FieldOrigin is { } origin && origin.FieldOffset is long off)
             parts.Add($"Field '{origin.Variable}' starts at struct offset {off} ({origin.FieldSize ?? 0} bytes); account for packing/endianness when building the input.");

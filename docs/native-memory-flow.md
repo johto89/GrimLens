@@ -1,5 +1,8 @@
 # Native memory-flow engine (C/C++ buffer overflow + exploit hints)
 
+> This page covers the native (C/C++) profile. The common model and the C#/Java/Python
+> profiles are defined in [memory-flow-standard.md](memory-flow-standard.md).
+
 GrimLens now runs a dedicated native memory-corruption pass on every `.c`, `.h`,
 `.cpp`, `.cc`, `.cxx`, `.hpp` file. It replaces the old "flag every `memcpy`" behaviour
 with a real source → size-arithmetic → sink trace, and attaches a deterministic
@@ -15,6 +18,7 @@ exploit hint to each confirmed path.
 | Guards | early exits (`if (n > sizeof(buf)) return;`), positive blocks, `MIN/CLAMP`, `assert` treated as **not** a guard (NDEBUG) |
 | Flow enumeration | every distinct source that reaches a sink becomes its own path — N sources → N paths, never collapsed |
 | Return summaries | taint returned by helper functions is propagated into the caller (`get_len(p)`, `add_one(n)`, chained helpers) with parameter-to-argument mapping |
+| Bounds-check bypass | flags guards whose arithmetic can wrap: `offset + len <= size`, `req <= len - offset`, and check helpers like `CheckAvailable()` whose return expression subtracts unsigned parameters |
 | Call-site expansion | parameter flows are expanded through every caller; N call sites with attacker data → N paths with a call chain (e.g. `main → wrapper → parse_packet`) |
 | Include-aware resolution | static functions resolve only within their own file; non-static calls resolve through `#include`/prototype declarations, filtering same-name collisions |
 | Function pointers | local/global assignments (`cb = handler;`), callback parameters (`process(handler)` → `cb(...)`) with context-sensitive handler/data pairing, struct callbacks (`ops->read = handler; ops->read(...)`), static tables (`handlers[] = {f1,f2}`), and constant-index runtime table writes (`handlers[0] = f;`) |
@@ -127,6 +131,32 @@ The summary fixed-point handles chains (`wrap_len → get_len`) and prevents an
 untainted helper from making its caller tainted merely because it received tainted
 arguments.
 
+### Bounds-check bypass
+
+Guards are not automatically trusted. The engine flags unsigned arithmetic inside a
+check because it can wrap and make the check pass for an out-of-range value:
+
+```c
+// offset + len wraps below size
+if (offset + len <= size) {
+    memcpy(dst, buf + offset, len);
+}
+
+// if offset > len, len - offset wraps to a huge value
+static int CheckAvailable(buf_t *b, idx_t req) {
+    return req <= b->len - b->offset;   // unsigned subtraction
+}
+if (CheckAvailable(b, n)) {
+    unsafe_read(b, dst, n);
+}
+```
+
+These become `Bounds Check Bypass (Native Flow)` findings with a PoC such as
+"make offset > len so `len - offset` wraps; the check returns true while the access is
+out of bounds". The check helpers are recognized by name (`check`, `available`,
+`valid`, `ensure`, `bound`, `verify`) and by unsigned parameters in their return
+comparison.
+
 ### Struct layout
 
 Structs are resolved per file through its include closure, so two headers may define
@@ -203,6 +233,10 @@ The `guarded` copy is not reported.
 - Return summaries use a 3-round fixed point. Returns through complex one-line bodies
   with assignments before `return`, function pointers without a summary, or taint stored
   in globals/structs then returned may be approximated.
+- Bounds-check bypass is heuristic: it flags comparisons involving unsigned
+  `+`, `-`, `*`, `<<` and known check helpers, but the user must verify the invariant
+  `offset <= len` (or prior bounds) before treating it as exploitable. Check helpers
+  outside the naming/unsigned-parameter heuristic may be missed.
 - `#include` resolution uses the local directory first, then a unique project filename;
   system headers are ignored. Files with no usable include info fall back to global
   name matching only when the name has a single definition.
