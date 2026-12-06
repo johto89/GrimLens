@@ -562,7 +562,7 @@ public sealed class NativeMemoryFlowService
                     }
                 }
 
-                // Runtime assignment: handlers[0] = f;
+                // Runtime assignment: handlers[0] = f; or handlers[i] = f;
                 var runtime = Regex.Match(line,
                     @"\b(?<name>[A-Za-z_]\w*)\s*\[\s*(?<idx>\d+)\s*\]\s*=\s*(?:&\s*)?(?<target>[A-Za-z_]\w*)\s*;",
                     RegexOptions.None, TimeSpan.FromMilliseconds(100));
@@ -577,6 +577,24 @@ public sealed class NativeMemoryFlowService
                             cache.TableFuncPtrByIndex[name] = byIndex =
                                 new Dictionary<long, string>();
                         byIndex[index] = target;
+                    }
+                }
+                else
+                {
+                    var dynamicRuntime = Regex.Match(line,
+                        @"\b(?<name>[A-Za-z_]\w*)\s*\[[^\]]+\]\s*=\s*(?:&\s*)?(?<target>[A-Za-z_]\w*)\s*;",
+                        RegexOptions.None, TimeSpan.FromMilliseconds(100));
+                    if (dynamicRuntime.Success)
+                    {
+                        var target = dynamicRuntime.Groups["target"].Value;
+                        if (cache.FunctionsByName.ContainsKey(target))
+                        {
+                            var name = dynamicRuntime.Groups["name"].Value;
+                            if (!cache.TableFuncPtrTargets.TryGetValue(name, out var list))
+                                cache.TableFuncPtrTargets[name] = list = new List<string>();
+                            if (!list.Contains(target, StringComparer.Ordinal))
+                                list.Add(target);
+                        }
                     }
                 }
             }
@@ -1185,8 +1203,9 @@ public sealed class NativeMemoryFlowService
         {
             bool hasStatic = project.TableFuncPtrTargets.TryGetValue(call.Name, out var staticTargets);
             bool hasLocal = frame.TablePtrs.TryGetValue(call.Name, out var localTargets);
+            bool hasWildcard = frame.TableWildcard.TryGetValue(call.Name, out var wildcardTargets);
             bool hasProjectRuntime = project.TableFuncPtrByIndex.TryGetValue(call.Name, out var projectRuntime);
-            if (!hasStatic && !hasLocal && !hasProjectRuntime) continue;
+            if (!hasStatic && !hasLocal && !hasWildcard && !hasProjectRuntime) continue;
 
             var selected = new List<string>();
             if (long.TryParse(call.Index.Trim(), out var index))
@@ -1203,6 +1222,7 @@ public sealed class NativeMemoryFlowService
             {
                 if (hasStatic) selected.AddRange(staticTargets!);
                 if (hasLocal) selected.AddRange(localTargets!.Values);
+                if (hasWildcard) selected.AddRange(wildcardTargets!);
                 if (hasProjectRuntime) selected.AddRange(projectRuntime!.Values);
                 selected = selected.Distinct(StringComparer.Ordinal).ToList();
             }
@@ -2824,13 +2844,22 @@ public sealed class NativeMemoryFlowService
                     frame.FuncPtrs[fieldAssign.Groups["field"].Value] =
                         new List<string> { targetName };
                 }
-                else if (tableAssign.Success &&
-                         long.TryParse(tableAssign.Groups["idx"].Value, out var tableIndex))
+                else if (tableAssign.Success)
                 {
                     var tableName = tableAssign.Groups["name"].Value;
-                    if (!frame.TablePtrs.TryGetValue(tableName, out var table))
-                        frame.TablePtrs[tableName] = table = new Dictionary<long, string>();
-                    table[tableIndex] = targetName;
+                    if (long.TryParse(tableAssign.Groups["idx"].Value, out var tableIndex))
+                    {
+                        if (!frame.TablePtrs.TryGetValue(tableName, out var table))
+                            frame.TablePtrs[tableName] = table = new Dictionary<long, string>();
+                        table[tableIndex] = targetName;
+                    }
+                    else
+                    {
+                        if (!frame.TableWildcard.TryGetValue(tableName, out var wildcard))
+                            frame.TableWildcard[tableName] = wildcard = new List<string>();
+                        if (!wildcard.Contains(targetName, StringComparer.Ordinal))
+                            wildcard.Add(targetName);
+                    }
                 }
             }
         }
@@ -4387,6 +4416,7 @@ public sealed class NativeMemoryFlowService
         public HashSet<string> PointerVars = new(StringComparer.Ordinal);
         public Dictionary<string, List<string>> FuncPtrs = new(StringComparer.Ordinal);
         public Dictionary<string, Dictionary<long, string>> TablePtrs = new(StringComparer.Ordinal);
+        public Dictionary<string, List<string>> TableWildcard = new(StringComparer.Ordinal);
         public Dictionary<string, string> SymbolicCaps = new(StringComparer.Ordinal);
         public HashSet<string> UnsignedVars = new(StringComparer.Ordinal);
         public HashSet<string> FunctionNames = new(StringComparer.Ordinal);

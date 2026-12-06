@@ -15,17 +15,18 @@ public static class LanguageHelper
         [".hpp"] = "cpp", [".hh"] = "cpp", [".hxx"] = "cpp", [".h++"] = "cpp",
 
         // C#/.NET
-        [".cs"] = "csharp", [".cshtml"] = "csharp", [".razor"] = "csharp",
-        [".vb"] = "vb", [".fs"] = "fsharp", [".fsx"] = "fsharp",
+        [".cs"] = "csharp", [".cshtml"] = "csharp", [".razor"] = "csharp", [".csx"] = "csharp",
+        [".vb"] = "vb", [".vbs"] = "vb", [".fs"] = "fsharp", [".fsi"] = "fsharp", [".fsx"] = "fsharp",
 
         // Java/JVM
         [".java"] = "java", [".kt"] = "kotlin", [".kts"] = "kotlin",
-        [".scala"] = "scala", [".groovy"] = "groovy", [".gradle"] = "groovy",
+        [".scala"] = "scala", [".sc"] = "scala", [".groovy"] = "groovy",
+        [".gvy"] = "groovy", [".gradle"] = "groovy",
 
         // JavaScript/TypeScript
         [".js"] = "javascript", [".jsx"] = "javascript", [".mjs"] = "javascript",
         [".cjs"] = "javascript", [".vue"] = "javascript", [".svelte"] = "javascript",
-        [".ts"] = "typescript", [".tsx"] = "typescript",
+        [".ts"] = "typescript", [".tsx"] = "typescript", [".mts"] = "typescript", [".cts"] = "typescript",
 
         // Web
         [".php"] = "php", [".phtml"] = "php",
@@ -38,7 +39,7 @@ public static class LanguageHelper
         [".py"] = "python", [".pyw"] = "python", [".pyx"] = "python", [".pyi"] = "python",
 
         // Ruby
-        [".rb"] = "ruby", [".rake"] = "ruby", [".gemspec"] = "ruby",
+        [".rb"] = "ruby", [".rake"] = "ruby", [".gemspec"] = "ruby", [".erb"] = "ruby",
 
         // Mobile
         [".swift"] = "swift", [".m"] = "objectivec", [".mm"] = "objectivec", [".dart"] = "dart",
@@ -50,11 +51,11 @@ public static class LanguageHelper
         [".pl"] = "perl", [".pm"] = "perl", [".t"] = "perl", [".pod"] = "perl",
         [".ps1"] = "powershell", [".psm1"] = "powershell", [".psd1"] = "powershell",
         [".sh"] = "shell", [".bash"] = "shell", [".zsh"] = "shell", [".fish"] = "shell",
-        [".lua"] = "lua", [".r"] = "r", [".R"] = "r",
+        [".lua"] = "lua", [".r"] = "r", [".R"] = "r", [".jl"] = "julia",
 
         // Functional
         [".ml"] = "ocaml", [".mli"] = "ocaml",
-        [".clj"] = "clojure", [".cljs"] = "clojure",
+        [".clj"] = "clojure", [".cljs"] = "clojure", [".cljc"] = "clojure",
         [".erl"] = "erlang", [".hrl"] = "erlang",
         [".ex"] = "elixir", [".exs"] = "elixir",
         [".hs"] = "haskell", [".lhs"] = "haskell",
@@ -66,8 +67,14 @@ public static class LanguageHelper
         // Configuration
         [".yaml"] = "yaml", [".yml"] = "yaml",
         [".json"] = "json", [".xml"] = "xml", [".toml"] = "toml", [".ini"] = "ini",
-        [".conf"] = "config", [".config"] = "config", [".env"] = "config",
+        [".cfg"] = "config", [".conf"] = "config", [".config"] = "config", [".env"] = "config",
         [".properties"] = "properties",
+
+        // Infrastructure / schemas
+        [".tf"] = "terraform", [".hcl"] = "terraform",
+        [".dockerfile"] = "docker", [".proto"] = "proto",
+        [".graphql"] = "graphql", [".gql"] = "graphql",
+        [".wat"] = "wasm", [".wast"] = "wasm",
 
         // Other
         [".d"] = "d", [".nim"] = "nim", [".cr"] = "crystal", [".v"] = "vlang",

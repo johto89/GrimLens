@@ -11,13 +11,13 @@ public static class AllowedExtensions
         // C/C++
         ".c", ".h", ".cpp", ".hpp", ".cc", ".hh", ".cxx", ".hxx",
         // C#
-        ".cs", ".csx",
+        ".cs", ".csx", ".cshtml", ".razor",
         // Java / Kotlin
         ".java", ".kt", ".kts",
         // JavaScript / TypeScript
-        ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts",
+        ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte",
         // Python
-        ".py", ".pyi", ".pyw",
+        ".py", ".pyi", ".pyw", ".pyx",
         // Go
         ".go",
         // Rust
@@ -25,21 +25,21 @@ public static class AllowedExtensions
         // Ruby
         ".rb", ".erb",
         // PHP
-        ".php", ".phtml",
+        ".php", ".phtml", ".php3", ".php4", ".php5", ".phps",
         // Swift / Objective-C
         ".swift", ".m", ".mm",
-        // Scala
-        ".scala", ".sc",
+        // Scala / Groovy
+        ".scala", ".sc", ".groovy", ".gvy", ".gradle",
         // Shell
         ".sh", ".bash", ".zsh", ".fish",
         // PowerShell
         ".ps1", ".psm1", ".psd1",
         // Lua
         ".lua",
-        // R
-        ".r", ".R",
+        // R / Julia
+        ".r", ".R", ".jl",
         // Perl
-        ".pl", ".pm",
+        ".pl", ".pm", ".t", ".pod",
         // Dart
         ".dart",
         // Elixir / Erlang
@@ -52,8 +52,6 @@ public static class AllowedExtensions
         ".fs", ".fsi", ".fsx",
         // OCaml
         ".ml", ".mli",
-        // Julia
-        ".jl",
         // Zig
         ".zig",
         // Nim
@@ -64,10 +62,13 @@ public static class AllowedExtensions
         ".sol",
         // Move
         ".move",
+        // Crystal / D / Elm / VB
+        ".cr", ".d", ".elm", ".vb", ".vbs",
         // Web
-        ".html", ".htm", ".css", ".scss", ".sass", ".less",
+        ".html", ".htm", ".xhtml", ".css", ".scss", ".sass", ".less", ".styl",
+        ".asp", ".aspx",
         // Config / Data
-        ".json", ".yaml", ".yml", ".toml", ".xml", ".ini", ".cfg",
+        ".json", ".yaml", ".yml", ".toml", ".xml", ".ini", ".cfg", ".conf", ".config", ".env", ".properties",
         // Markup
         ".md", ".rst", ".adoc",
         // SQL

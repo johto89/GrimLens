@@ -181,7 +181,31 @@ Every finding must include:
 | `PocSynthesizer` | common exploit-hint schema and language-specific impact wording |
 | `VulnerabilityScanner` | runs both engines, groups flows per sink, feeds reports/LLM |
 
-## 10. Adding a language
+## 10. High-level implementation notes
+
+`HighLevelMemoryFlowService` applies the standard to C#/Java/Python/Kotlin:
+
+- `BuildProjectCache(files)` parses methods and call sites across all high-level files;
+  `AnalyzeFile` then serves cached results. If the cache is not built, analysis falls
+  back to same-file expansion.
+- Parameter flows are expanded through call sites (depth 3); caller destination
+  capacities are propagated into the callee.
+- Symbolic allocation capacities are recorded for `new byte[n]`, `stackalloc`,
+  `Marshal.AllocHGlobal`, `NativeMemory.Alloc`, `ByteBuffer.allocate*`,
+  `ctypes.create_string_buffer` and `bytearray`; a copy using the exact same
+  allocation expression is not reported.
+- Unmanaged provenance is tracked through `fixed` pointers, `Marshal`, `Unsafe`,
+  `NativeMemory`, `stackalloc` and `ctypes`; a managed array copied through a fixed
+  pointer is classified as an unmanaged copy.
+- Managed copy APIs (`Array.Copy`, `System.arraycopy`) are reported as candidates;
+  unmanaged/interop paths are High severity.
+
+Limitations: method resolution is name/arity based (class and namespace collisions are
+approximated), the method parser is regex-based (attributes/generics/lambdas may be
+missed), and managed UAF/type confusion/format-string classes are not yet modeled by
+the engine.
+
+## 11. Adding a language
 
 1. Add extensions and method/statement syntax.
 2. Add source API patterns.

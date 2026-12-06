@@ -15,6 +15,8 @@ namespace OpenCodeReview.Graph.DataFlow;
 /// </summary>
 public sealed class HighLevelMemoryFlowService
 {
+    private Dictionary<string, NativeAnalysisResult>? _projectCache;
+
     private static readonly Regex CastRegex = new(
         @"^\(\s*(?<type>byte|sbyte|short|ushort|int|uint|long|ulong|char|float|double|nint|nuint|IntPtr|UIntPtr)\s*\)\s*(?<rest>.+)$",
         RegexOptions.Compiled, TimeSpan.FromMilliseconds(150));
@@ -39,6 +41,10 @@ public sealed class HighLevelMemoryFlowService
         @"(?<var>[A-Za-z_]\w*)\s*=\s*(?:ctypes\.)?(?:bytearray|create_string_buffer)\s*\(\s*(?<size>\d+)\s*\)",
         RegexOptions.Compiled, TimeSpan.FromMilliseconds(150));
 
+    private static readonly Regex KotlinCapacityRegex = new(
+        @"(?<var>[A-Za-z_]\w*)\s*=\s*(?:ByteArray|UByteArray|IntArray|UIntArray|CharArray|ShortArray|LongArray|FloatArray|DoubleArray)\s*\(\s*(?<size>\d+)\s*\)",
+        RegexOptions.Compiled, TimeSpan.FromMilliseconds(150));
+
     private static readonly Regex IndexRegex = new(
         @"\b(?<base>[A-Za-z_]\w*)\s*\[\s*(?<index>[^\[\]]+?)\s*\]",
         RegexOptions.Compiled, TimeSpan.FromMilliseconds(150));
@@ -61,7 +67,85 @@ public sealed class HighLevelMemoryFlowService
 
     public NativeAnalysisResult AnalyzeFile(string filePath, string language)
     {
-        var result = new NativeAnalysisResult { FilePath = filePath };
+        if (_projectCache is not null && _projectCache.TryGetValue(filePath, out var cached))
+            return cached;
+
+        var parsed = ParseFile(filePath, language);
+        var result = new NativeAnalysisResult
+        {
+            FilePath = filePath,
+            FunctionsAnalyzed = parsed.Methods.Count
+        };
+
+        var callSites = new List<HCallSite>();
+        foreach (var method in parsed.Methods)
+            AnalyzeMethod(method, parsed.Lines, language, result, callSites);
+
+        ExpandMethodFlows(result, parsed.Methods, callSites);
+        return result;
+    }
+
+    /// <summary>
+    /// Build a project-wide method/call-site index for high-level files and
+    /// pre-analyze every file. This makes interprocedural expansion work across
+    /// files, not only within one file.
+    /// </summary>
+    public void BuildProjectCache(IEnumerable<string> filePaths, CancellationToken ct = default)
+    {
+        _projectCache = null;
+
+        var parsedFiles = new List<ParsedHighLevelFile>();
+        foreach (var path in filePaths.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!IsHighLevelFile(path)) continue;
+
+            try
+            {
+                var language = DetectLanguage(path);
+                var parsed = ParseFile(path, language);
+                if (parsed.Lines.Length > 0)
+                    parsedFiles.Add(parsed);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[high-level-cache] {Path.GetFileName(path)}: {ex.Message}");
+            }
+        }
+
+        var allMethods = parsedFiles.SelectMany(p => p.Methods).ToList();
+        var allCallSites = new List<HCallSite>();
+        var results = new Dictionary<string, NativeAnalysisResult>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var parsed in parsedFiles)
+        {
+            ct.ThrowIfCancellationRequested();
+            var result = new NativeAnalysisResult
+            {
+                FilePath = parsed.Path,
+                FunctionsAnalyzed = parsed.Methods.Count
+            };
+
+            foreach (var method in parsed.Methods)
+                AnalyzeMethod(method, parsed.Lines, parsed.Language, result, allCallSites);
+
+            results[parsed.Path] = result;
+        }
+
+        foreach (var result in results.Values)
+        {
+            ct.ThrowIfCancellationRequested();
+            ExpandMethodFlows(result, allMethods, allCallSites);
+        }
+
+        _projectCache = results;
+    }
+
+    private ParsedHighLevelFile ParseFile(string filePath, string language)
+    {
+        var result = new ParsedHighLevelFile { Path = filePath, Language = language };
         string[] raw;
         try
         {
@@ -79,20 +163,199 @@ public sealed class HighLevelMemoryFlowService
         if (raw.Length == 0) return result;
         if (raw.Length > 20_000) raw = raw[..20_000];
 
-        var lines = SanitizeLines(raw);
-        var methods = ParseMethods(lines, language);
-        result.FunctionsAnalyzed = methods.Count;
-        if (methods.Count == 0)
-            methods.Add(new MethodDef { Name = "<top>", Start = 0, End = lines.Length - 1 });
+        result.Lines = SanitizeLines(raw);
+        result.Methods = ParseMethods(result.Lines, language);
+        if (result.Methods.Count == 0)
+            result.Methods.Add(new MethodDef { Name = "<top>", Start = 0, End = result.Lines.Length - 1 });
 
-        foreach (var method in methods)
+        foreach (var method in result.Methods)
         {
             method.FilePath = filePath;
-            AnalyzeMethod(method, lines, language, result);
+            method.Language = language;
         }
 
         return result;
     }
+
+    private static bool IsHighLevelFile(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".cs" or ".java" or ".kt" or ".py";
+
+    private static string DetectLanguage(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".cs" => "csharp",
+            ".java" => "java",
+            ".kt" => "kotlin",
+            ".py" => "python",
+            _ => "unknown"
+        };
+
+    // ── Interprocedural expansion ───────────────────────────────────────
+
+    private void ExpandMethodFlows(
+        NativeAnalysisResult result, List<MethodDef> methods, List<HCallSite> callSites)
+    {
+        if (result.Flows.Count == 0 || methods.Count == 0) return;
+
+        var byName = methods
+            .GroupBy(m => m.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+
+        var expanded = new List<NativeFlowPath>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var flow in result.Flows)
+        {
+            foreach (var candidate in ExpandHFlow(
+                         flow, byName, callSites,
+                         new HashSet<string>(StringComparer.Ordinal), 0))
+            {
+                var signature = HFlowSignature(candidate);
+                if (seen.Add(signature))
+                    expanded.Add(candidate);
+            }
+        }
+
+        result.Flows = expanded;
+    }
+
+    private List<NativeFlowPath> ExpandHFlow(
+        NativeFlowPath flow,
+        Dictionary<string, List<MethodDef>> byName,
+        List<HCallSite> callSites,
+        HashSet<string> visited,
+        int depth)
+    {
+        if (depth >= 3 || flow.Source.Kind != NativeSourceKind.Parameter)
+            return new List<NativeFlowPath> { flow };
+
+        var function = flow.Source.Function;
+        if (string.IsNullOrEmpty(function) || !visited.Add(function))
+            return new List<NativeFlowPath> { flow };
+
+        if (!byName.TryGetValue(function, out var definitions) || definitions.Count == 0)
+            return new List<NativeFlowPath> { flow };
+
+        var method = definitions.FirstOrDefault(d =>
+            d.Params.Any(p => p.Name == flow.Source.Variable));
+        if (method == null) return new List<NativeFlowPath> { flow };
+
+        int index = method.Params.FindIndex(p => p.Name == flow.Source.Variable);
+        if (index < 0) return new List<NativeFlowPath> { flow };
+
+        var sites = callSites
+            .Where(s => CalleeMatchesMethod(s.Callee, method.Name) &&
+                        s.Args.Count == method.Params.Count)
+            .ToList();
+        if (sites.Count == 0) return new List<NativeFlowPath> { flow };
+
+        var expanded = new List<NativeFlowPath>();
+
+        foreach (var site in sites)
+        {
+            if (site.Args.Count <= index) continue;
+            var arg = site.Args[index];
+            if (!arg.Tainted || arg.Sources.Count == 0) continue;
+
+            foreach (var source in arg.Sources)
+            {
+                var clone = CloneHFlow(flow);
+                clone.Source = source;
+                clone.Caller = site.Caller.Name;
+                clone.CallerLine = site.Line;
+
+                var chain = new List<string> { site.Caller.Name };
+                chain.AddRange(flow.CallChain.Count > 0
+                    ? flow.CallChain
+                    : new List<string> { flow.Function });
+                clone.CallChain = chain;
+
+                clone.Steps = arg.Trace
+                    .Concat(flow.Steps)
+                    .Take(20)
+                    .ToList();
+                clone.Reachable = true;
+                clone.Confidence = Math.Clamp(flow.Confidence + 0.02f, 0.3f, 0.95f);
+
+                // Propagate the caller's destination capacity into the callee flow.
+                int dstIndex = method.Params.FindIndex(p => p.Name == flow.Destination);
+                if (dstIndex >= 0 && site.Args.Count > dstIndex)
+                {
+                    var dstArg = site.Args[dstIndex];
+                    if (dstArg.Capacity is long callerCap)
+                    {
+                        clone.DestinationCapacity = callerCap;
+                        if (dstArg.CapacityName.Length > 0)
+                            clone.Destination = dstArg.CapacityName;
+                    }
+                }
+
+                clone.Exploit = PocSynthesizer.Build(clone);
+
+                var sub = ExpandHFlow(clone, byName, callSites,
+                    new HashSet<string>(visited, StringComparer.Ordinal), depth + 1);
+                expanded.AddRange(sub);
+            }
+        }
+
+        if (expanded.Count == 0)
+            return new List<NativeFlowPath> { flow };
+
+        return expanded
+            .GroupBy(HFlowSignature)
+            .Select(g => g.OrderByDescending(x => x.Confidence).First())
+            .ToList();
+    }
+
+    private static bool CalleeMatchesMethod(string callee, string method)
+    {
+        if (callee.Equals(method, StringComparison.Ordinal))
+            return true;
+
+        if (!callee.Contains('.'))
+            return false;
+
+        // Do not treat known framework sink/API calls as user methods.
+        if (Regex.IsMatch(callee,
+                @"^(?:Array|System|Marshal|Unsafe|NativeMemory|Buffer|ByteBuffer|ctypes|os|socket|Math|String|string|Console|File|Files|Path|Encoding|Base64|Json|JsonSerializer|JsonDocument|Scanner|GCHandle|MemoryMarshal|Span)\.",
+                RegexOptions.IgnoreCase))
+            return false;
+
+        return LastName(callee).Equals(method, StringComparison.Ordinal);
+    }
+
+    private static NativeFlowPath CloneHFlow(NativeFlowPath f) => new()
+    {
+        FilePath = f.FilePath,
+        Function = f.Function,
+        Language = f.Language,
+        SinkLine = f.SinkLine,
+        SinkCall = f.SinkCall,
+        SinkKind = f.SinkKind,
+        SinkRole = f.SinkRole,
+        SizeExpression = f.SizeExpression,
+        Destination = f.Destination,
+        DestinationCapacity = f.DestinationCapacity,
+        OverflowBytes = f.OverflowBytes,
+        Source = f.Source,
+        Steps = f.Steps.ToList(),
+        Guards = f.Guards.ToList(),
+        Guarded = f.Guarded,
+        AssertOnly = f.AssertOnly,
+        Reachable = f.Reachable,
+        IntegerWrapRisk = f.IntegerWrapRisk,
+        Caller = f.Caller,
+        CallerLine = f.CallerLine,
+        CallChain = f.CallChain.ToList(),
+        FieldOrigin = f.FieldOrigin,
+        Confidence = f.Confidence,
+        Severity = f.Severity,
+        Exploit = f.Exploit
+    };
+
+    private static string HFlowSignature(NativeFlowPath f) =>
+        $"{f.FilePath}|{f.SinkLine}|{f.SinkCall}|{f.SinkKind}|{f.SinkRole}|" +
+        $"{f.Source.Key}|{f.CallerLine}|{string.Join(">", f.CallChain)}";
 
     // ── Parsing helpers ─────────────────────────────────────────────────
 
@@ -152,15 +415,19 @@ public sealed class HighLevelMemoryFlowService
     {
         return language.Equals("python", StringComparison.OrdinalIgnoreCase)
             ? ParsePythonMethods(lines)
-            : ParseBraceMethods(lines);
+            : ParseBraceMethods(lines, language);
     }
 
-    private static List<MethodDef> ParseBraceMethods(string[] lines)
+    private static List<MethodDef> ParseBraceMethods(string[] lines, string language)
     {
         var result = new List<MethodDef>();
-        var headerRegex = new Regex(
-            @"(?:public|private|protected|internal|static|final|synchronized|abstract|async|override|virtual|sealed|native|extern|\s)+[\w<>\[\],.?]+\s+(?<name>[A-Za-z_]\w*)\s*\((?<params>[^)]*)\)\s*(?:throws\s+[\w, ]+)?\{",
-            RegexOptions.None, TimeSpan.FromMilliseconds(100));
+        var headerRegex = language.Equals("kotlin", StringComparison.OrdinalIgnoreCase)
+            ? new Regex(
+                @"(?:public|private|protected|internal|open|override|suspend|inline|operator|\s)*fun\s+(?<name>[A-Za-z_]\w*)\s*\((?<params>[^)]*)\)\s*(?::\s*[^{]+)?\{",
+                RegexOptions.None, TimeSpan.FromMilliseconds(100))
+            : new Regex(
+                @"(?:public|private|protected|internal|static|final|synchronized|abstract|async|override|virtual|sealed|native|extern|\s)+[\w<>\[\],.?]+\s+(?<name>[A-Za-z_]\w*)\s*\((?<params>[^)]*)\)\s*(?:throws\s+[\w, ]+)?\{",
+                RegexOptions.None, TimeSpan.FromMilliseconds(100));
 
         for (int i = 0; i < lines.Length; i++)
         {
@@ -181,7 +448,8 @@ public sealed class HighLevelMemoryFlowService
                 Name = name,
                 Start = i,
                 End = end,
-                Params = ParseParams(m.Groups["params"].Value)
+                Language = language,
+                Params = ParseParams(m.Groups["params"].Value, language)
             });
 
             i = end;
@@ -217,7 +485,7 @@ public sealed class HighLevelMemoryFlowService
                 Start = i,
                 End = end,
                 IsPython = true,
-                Params = ParseParams(m.Groups["params"].Value)
+                Params = ParseParams(m.Groups["params"].Value, "python")
             });
 
             i = end;
@@ -226,7 +494,7 @@ public sealed class HighLevelMemoryFlowService
         return result;
     }
 
-    private static List<HParam> ParseParams(string text)
+    private static List<HParam> ParseParams(string text, string language)
     {
         var result = new List<HParam>();
         if (string.IsNullOrWhiteSpace(text)) return result;
@@ -239,12 +507,31 @@ public sealed class HighLevelMemoryFlowService
             p = p.Split('=')[0].Trim();
             p = p.Replace("...", "").Trim();
 
-            var m = Regex.Match(p, @"(?<name>[A-Za-z_]\w*)\s*$",
-                RegexOptions.None, TimeSpan.FromMilliseconds(100));
-            if (!m.Success) continue;
+            string name;
+            string type;
 
-            var name = m.Groups["name"].Value;
-            var type = p[..m.Index].Trim();
+            if ((language.Equals("python", StringComparison.OrdinalIgnoreCase) ||
+                 language.Equals("kotlin", StringComparison.OrdinalIgnoreCase)) &&
+                p.Contains(':'))
+            {
+                var colon = p.IndexOf(':');
+                var left = p[..colon].Trim();
+                type = p[(colon + 1)..].Trim();
+
+                var leftMatch = Regex.Match(left, @"(?<name>[A-Za-z_]\w*)\s*$",
+                    RegexOptions.None, TimeSpan.FromMilliseconds(100));
+                if (!leftMatch.Success) continue;
+                name = leftMatch.Groups["name"].Value;
+            }
+            else
+            {
+                var m = Regex.Match(p, @"(?<name>[A-Za-z_]\w*)\s*$",
+                    RegexOptions.None, TimeSpan.FromMilliseconds(100));
+                if (!m.Success) continue;
+
+                name = m.Groups["name"].Value;
+                type = p[..m.Index].Trim();
+            }
 
             result.Add(new HParam
             {
@@ -304,7 +591,8 @@ public sealed class HighLevelMemoryFlowService
 
     // ── Method analysis ─────────────────────────────────────────────────
 
-    private void AnalyzeMethod(MethodDef method, string[] lines, string language, NativeAnalysisResult result)
+    private void AnalyzeMethod(MethodDef method, string[] lines, string language,
+        NativeAnalysisResult result, List<HCallSite> callSites)
     {
         var env = new Dictionary<string, HVal>(StringComparer.Ordinal);
         var sources = new Dictionary<string, NativeSourceRef>(StringComparer.Ordinal);
@@ -355,7 +643,7 @@ public sealed class HighLevelMemoryFlowService
                 pyGuards.RemoveAll(g => st.Indent <= g.Indent);
                 var activePy = pyGuards.Select(g => g.Guard).Concat(guards).ToList();
                 AnalyzePythonStatement(st, statements, method, env, sources, caps, guards, pyGuards, asserts, activePy,
-                    language, result);
+                    language, result, callSites);
                 continue;
             }
 
@@ -402,7 +690,7 @@ public sealed class HighLevelMemoryFlowService
                     if (rest.Length > 0 && !rest.StartsWith("{"))
                     {
                         var active = guards.Concat(asserts).ToList();
-                        ProcessRegular(rest, st.Line, method, env, sources, caps, active, language, result);
+                        ProcessRegular(rest, st.Line, method, env, sources, caps, active, language, result, callSites);
                     }
                 }
 
@@ -432,7 +720,7 @@ public sealed class HighLevelMemoryFlowService
             if (closes > 0) guards.RemoveAll(g => g.Depth > depth);
 
             var activeGuards = guards.Concat(asserts).ToList();
-            ProcessRegular(text, st.Line, method, env, sources, caps, activeGuards, language, result);
+            ProcessRegular(text, st.Line, method, env, sources, caps, activeGuards, language, result, callSites);
         }
     }
 
@@ -440,7 +728,8 @@ public sealed class HighLevelMemoryFlowService
         Statement st, IReadOnlyList<Statement> statements, MethodDef method, Dictionary<string, HVal> env,
         Dictionary<string, NativeSourceRef> sources, Dictionary<string, long> caps,
         List<HGuard> earlyGuards, List<(int Indent, HGuard Guard)> pyGuards,
-        List<HGuard> asserts, List<HGuard> active, string language, NativeAnalysisResult result)
+        List<HGuard> asserts, List<HGuard> active, string language,
+        NativeAnalysisResult result, List<HCallSite> callSites)
     {
         var text = st.Text.Trim();
         if (text.StartsWith("#")) return;
@@ -499,26 +788,129 @@ public sealed class HighLevelMemoryFlowService
         if (Regex.IsMatch(text, @"^(return|raise|break|continue|pass|import|from)\b"))
             return;
 
-        ProcessRegular(text, st.Line, method, env, sources, caps, active, language, result);
+        ProcessRegular(text, st.Line, method, env, sources, caps, active, language, result, callSites);
     }
 
     private void ProcessRegular(
         string text, int line, MethodDef method, Dictionary<string, HVal> env,
         Dictionary<string, NativeSourceRef> sources, Dictionary<string, long> caps,
-        List<HGuard> guards, string language, NativeAnalysisResult result)
+        List<HGuard> guards, string language, NativeAnalysisResult result,
+        List<HCallSite> callSites)
     {
         HandleAssignment(text, line, method, env, sources, caps, language);
+        HandleFixedPointer(text, env, caps);
+        RecordCallSites(text, line, method, env, sources, caps, language, callSites);
         InspectSinks(text, line, method, env, sources, caps, guards, language, result);
         InspectIndexes(text, line, method, env, sources, caps, guards, language, result);
+    }
+
+    private void RecordCallSites(
+        string text, int line, MethodDef method, Dictionary<string, HVal> env,
+        Dictionary<string, NativeSourceRef> sources, Dictionary<string, long> caps,
+        string language, List<HCallSite> callSites)
+    {
+        foreach (var call in FindCalls(text))
+        {
+            var site = new HCallSite
+            {
+                Caller = method,
+                Line = line + 1,
+                Callee = call.Name
+            };
+
+            foreach (var argExpr in call.Args)
+            {
+                var v = Eval(argExpr, line, method, env, sources, caps, language);
+                var arg = new HArg
+                {
+                    Expr = argExpr.Trim(),
+                    Tainted = v.Tainted,
+                    Trace = v.Trace.Take(20).ToList()
+                };
+
+                var capName = ExtractBaseIdentifier(argExpr);
+                if (capName is not null && caps.TryGetValue(capName, out var argCap))
+                {
+                    arg.Capacity = argCap;
+                    arg.CapacityName = capName;
+                }
+                else
+                {
+                    arg.CapacityName = capName ?? "";
+                }
+                foreach (var root in v.Roots)
+                {
+                    if (sources.TryGetValue(root, out var src))
+                        arg.Sources.Add(src);
+                }
+                site.Args.Add(arg);
+            }
+
+            callSites.Add(site);
+        }
+    }
+
+    private static void HandleFixedPointer(
+        string text, Dictionary<string, HVal> env, Dictionary<string, long> caps)
+    {
+        var m = Regex.Match(text,
+            @"fixed\s*\(\s*(?:byte|sbyte|char|int|uint|long|short|ushort|void)\s*\*\s*(?<ptr>[A-Za-z_]\w*)\s*=\s*(?<arr>[A-Za-z_]\w*)",
+            RegexOptions.None, TimeSpan.FromMilliseconds(100));
+        if (!m.Success) return;
+
+        var arr = m.Groups["arr"].Value;
+        var ptr = m.Groups["ptr"].Value;
+
+        if (!env.TryGetValue(arr, out var av)) return;
+
+        var pv = new HVal
+        {
+            Tainted = av.Tainted,
+            LengthLike = av.LengthLike,
+            Unmanaged = true,
+            Expr = ptr,
+            Shape = ptr,
+            SymbolicCap = caps.TryGetValue(arr, out var cap) ? cap.ToString() : ""
+        };
+        pv.Roots.UnionWith(av.Roots);
+        pv.Trace.AddRange(av.Trace);
+        env[ptr] = pv;
     }
 
     // ── Statement reader ────────────────────────────────────────────────
 
     private static List<Statement> ReadStatements(string[] lines, MethodDef method, string language)
     {
-        return language.Equals("python", StringComparison.OrdinalIgnoreCase)
-            ? ReadPythonStatements(lines, method)
-            : ReadBraceStatements(lines, method);
+        if (language.Equals("python", StringComparison.OrdinalIgnoreCase))
+            return ReadPythonStatements(lines, method);
+        if (language.Equals("kotlin", StringComparison.OrdinalIgnoreCase))
+            return ReadKotlinStatements(lines, method);
+        return ReadBraceStatements(lines, method);
+    }
+
+    private static List<Statement> ReadKotlinStatements(string[] lines, MethodDef method)
+    {
+        var result = new List<Statement>();
+        int start = method.Name == "<top>" ? method.Start : method.Start + 1;
+
+        for (int i = start; i <= method.End && i < lines.Length; i++)
+        {
+            var raw = lines[i].Trim();
+            if (raw.Length == 0) continue;
+
+            result.Add(new Statement
+            {
+                Line = i,
+                Text = raw,
+                Indent = 0,
+                Index = result.Count
+            });
+        }
+
+        for (int i = 0; i < result.Count; i++)
+            result[i] = result[i] with { StatementCount = result.Count };
+
+        return result;
     }
 
     private static List<Statement> ReadBraceStatements(string[] lines, MethodDef method)
@@ -527,8 +919,9 @@ public sealed class HighLevelMemoryFlowService
         var sb = new StringBuilder();
         int startLine = -1;
         int paren = 0, bracket = 0;
+        int start = method.Name == "<top>" ? method.Start : method.Start + 1;
 
-        for (int i = method.Start; i <= method.End && i < lines.Length; i++)
+        for (int i = start; i <= method.End && i < lines.Length; i++)
         {
             var raw = lines[i].Trim();
             if (raw.Length == 0) continue;
@@ -575,8 +968,9 @@ public sealed class HighLevelMemoryFlowService
     private static List<Statement> ReadPythonStatements(string[] lines, MethodDef method)
     {
         var result = new List<Statement>();
+        int start = method.Name == "<top>" ? method.Start : method.Start + 1;
 
-        for (int i = method.Start; i <= method.End && i < lines.Length; i++)
+        for (int i = start; i <= method.End && i < lines.Length; i++)
         {
             var raw = lines[i];
             if (string.IsNullOrWhiteSpace(raw)) continue;
@@ -694,6 +1088,8 @@ public sealed class HighLevelMemoryFlowService
         var value = Eval(rhs, line, method, env, sources, caps, language);
         value.Shape = rhs.Trim();
         value.Expr = target;
+
+        ApplyAllocationMetadata(rhs, value, env);
 
         var narrow = Regex.Match(lhs, @"\b(byte|sbyte|short|ushort|int|uint)\b");
         if (narrow.Success && value.Tainted)
@@ -861,6 +1257,80 @@ public sealed class HighLevelMemoryFlowService
         return v;
     }
 
+    private static void ApplyAllocationMetadata(string rhs, HVal value, Dictionary<string, HVal> env)
+    {
+        var newArray = Regex.Match(rhs, @"new\s+[A-Za-z_]\w*\s*\[\s*(?<n>[^\]]+)\s*\]",
+            RegexOptions.None, TimeSpan.FromMilliseconds(100));
+        if (newArray.Success)
+        {
+            value.SymbolicCap = NormalizeSize(newArray.Groups["n"].Value, env);
+            value.Unmanaged = false;
+        }
+
+        var stack = Regex.Match(rhs, @"stackalloc\s+[A-Za-z_]\w*\s*\[\s*(?<n>[^\]]+)\s*\]",
+            RegexOptions.None, TimeSpan.FromMilliseconds(100));
+        if (stack.Success)
+        {
+            value.SymbolicCap = NormalizeSize(stack.Groups["n"].Value, env);
+            value.Unmanaged = true;
+        }
+
+        var kotlinArray = Regex.Match(rhs,
+            @"(?:ByteArray|UByteArray|IntArray|UIntArray|CharArray|ShortArray|LongArray|FloatArray|DoubleArray)\s*\(\s*(?<n>[^)]+)\s*\)",
+            RegexOptions.None, TimeSpan.FromMilliseconds(100));
+        if (kotlinArray.Success)
+        {
+            value.SymbolicCap = NormalizeSize(kotlinArray.Groups["n"].Value, env);
+            value.Unmanaged = false;
+        }
+
+        foreach (var call in FindCalls(rhs))
+        {
+            var name = call.Name;
+            string? sizeExpr = null;
+            bool unmanaged = false;
+
+            if (name is "Marshal.AllocHGlobal" or "NativeMemory.Alloc" or "NativeMemory.AllocZeroed")
+            {
+                sizeExpr = call.Args.Count > 0 ? call.Args[0] : null;
+                unmanaged = true;
+            }
+            else if (name is "ctypes.create_string_buffer")
+            {
+                sizeExpr = call.Args.Count > 0 ? call.Args[0] : null;
+                unmanaged = true;
+            }
+            else if (name is "ByteBuffer.allocateDirect")
+            {
+                sizeExpr = call.Args.Count > 0 ? call.Args[0] : null;
+                unmanaged = true;
+            }
+            else if (name is "ByteBuffer.allocate" or "bytearray" or "ArrayPool.Rent")
+            {
+                sizeExpr = call.Args.Count > 0 ? call.Args[0] : null;
+                unmanaged = false;
+            }
+
+            if (sizeExpr is not null)
+            {
+                value.SymbolicCap = NormalizeSize(sizeExpr, env);
+                value.Unmanaged = unmanaged;
+            }
+        }
+    }
+
+    private static string NormalizeSize(string expression, Dictionary<string, HVal> env)
+    {
+        var t = StripOuterParens(expression.Trim());
+        if (Regex.IsMatch(t, @"^[A-Za-z_]\w*$") &&
+            env.TryGetValue(t, out var v) &&
+            v.Shape.Length > 0)
+        {
+            t = v.Shape;
+        }
+        return Regex.Replace(t, @"\s+", "");
+    }
+
     // ── Sink inspection ─────────────────────────────────────────────────
 
     private void InspectSinks(
@@ -875,14 +1345,15 @@ public sealed class HighLevelMemoryFlowService
 
             if (language.Equals("csharp", StringComparison.OrdinalIgnoreCase))
                 InspectCSharpSink(call, line, text, method, env, sources, caps, guards, result);
-            else if (language.Equals("java", StringComparison.OrdinalIgnoreCase))
+            else if (language.Equals("java", StringComparison.OrdinalIgnoreCase) ||
+                     language.Equals("kotlin", StringComparison.OrdinalIgnoreCase))
                 InspectJavaSink(call, line, text, method, env, sources, caps, guards, result);
             else
                 InspectPythonSink(call, line, text, method, env, sources, caps, guards, result);
         }
 
         // stackalloc byte[n] and new byte[n]
-        if (language is "csharp" or "java")
+        if (language is "csharp" or "java" or "kotlin")
         {
             var stack = Regex.Match(text, @"stackalloc\s+[A-Za-z_]\w*\s*\[\s*(?<n>[^\]]+)\s*\]");
             if (stack.Success)
@@ -894,6 +1365,15 @@ public sealed class HighLevelMemoryFlowService
             if (newArray.Success)
                 EmitAllocation(newArray.Groups["n"].Value, line, text, method, env, sources, caps, guards,
                     unmanaged: false, language, result);
+        }
+
+        if (language.Equals("kotlin", StringComparison.OrdinalIgnoreCase))
+        {
+            var kotlinArray = Regex.Match(text,
+                @"(?:ByteArray|UByteArray|IntArray|UIntArray|CharArray|ShortArray|LongArray|FloatArray|DoubleArray)\s*\(\s*(?<n>[^)]+)\s*\)");
+            if (kotlinArray.Success)
+                EmitAllocation(kotlinArray.Groups["n"].Value, line, text, method, env, sources, caps, guards,
+                    unmanaged: false, language: "kotlin", result);
         }
     }
 
@@ -914,9 +1394,13 @@ public sealed class HighLevelMemoryFlowService
             case "Marshal.Copy":
                 if (call.Args.Count >= 4)
                 {
-                    var dst = call.Args[1].Contains("new") || call.Args[1].Contains("byte")
-                        ? call.Args[1] : call.Args.Count >= 3 ? call.Args[2] : call.Args[1];
+                    var dst = ChooseMarshalDestination(call.Args, env, caps);
                     EmitCopy(call.Args[^1], dst, line, text, method, env, sources, caps,
+                        guards, unmanaged: true, result);
+                }
+                else if (call.Args.Count == 3)
+                {
+                    EmitCopy(call.Args[2], call.Args[1], line, text, method, env, sources, caps,
                         guards, unmanaged: true, result);
                 }
                 break;
@@ -940,6 +1424,28 @@ public sealed class HighLevelMemoryFlowService
                         unmanaged: false, language: "csharp", result);
                 break;
         }
+    }
+
+    private static string ChooseMarshalDestination(
+        List<string> args, Dictionary<string, HVal> env, Dictionary<string, long> caps)
+    {
+        if (args.Count == 3) return args[1];
+        if (args.Count < 4) return args[^1];
+
+        var first = ExtractBaseIdentifier(args[1]);
+        var second = ExtractBaseIdentifier(args[2]);
+
+        bool firstIsDestination = first is not null &&
+            (caps.ContainsKey(first) ||
+             (env.TryGetValue(first, out var v1) && (v1.Unmanaged || v1.SymbolicCap.Length > 0)));
+        bool secondIsDestination = second is not null &&
+            (caps.ContainsKey(second) ||
+             (env.TryGetValue(second, out var v2) && (v2.Unmanaged || v2.SymbolicCap.Length > 0)));
+
+        if (firstIsDestination) return args[1];
+        if (secondIsDestination) return args[2];
+        if (long.TryParse(args[1].Trim(), out _)) return args[2];
+        return args[1];
     }
 
     private void InspectJavaSink(
@@ -1073,11 +1579,27 @@ public sealed class HighLevelMemoryFlowService
 
         var dst = ExtractBaseIdentifier(dstExpr) ?? ExtractLastIdentifier(dstExpr) ?? dstExpr;
         long? cap = caps.TryGetValue(dst, out var c) ? c : null;
+
+        env.TryGetValue(dst, out var dstVal);
+        bool dstUnmanaged = dstVal?.Unmanaged == true;
+        bool effectiveUnmanaged = unmanaged || dstUnmanaged;
+
+        if (cap is null && dstVal is not null && dstVal.SymbolicCap.Length > 0 &&
+            long.TryParse(dstVal.SymbolicCap, out var symbolicCap))
+            cap = symbolicCap;
+
+        // Same allocation expression: both allocation and access wrap identically.
+        bool exactDst = dstExpr.Trim().Equals(dst, StringComparison.Ordinal) ||
+                        dstExpr.Trim().Equals("&" + dst, StringComparison.Ordinal);
+        if (exactDst && dstVal is not null && dstVal.SymbolicCap.Length > 0 &&
+            dstVal.SymbolicCap == NormalizeSize(sizeExpr, env))
+            return;
+
         if (IsGuarded(size, dst, cap, guards)) return;
         if (size.Const is long cv && cap is long cc && cv <= cc) return;
 
         EmitFlows(NativeSinkKind.MemoryCopy, dst, dstExpr, cap, size, "size", sizeExpr,
-            line, text, method, sources, guards, unmanaged, result, language);
+            line, text, method, sources, guards, effectiveUnmanaged, result, language);
     }
 
     private void EmitRead(
@@ -1271,6 +1793,12 @@ public sealed class HighLevelMemoryFlowService
             if (language.Equals("python", StringComparison.OrdinalIgnoreCase))
             {
                 foreach (Match m in PythonCapacityRegex.Matches(line))
+                    if (long.TryParse(m.Groups["size"].Value, out var n))
+                        caps[m.Groups["var"].Value] = n;
+            }
+            else if (language.Equals("kotlin", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (Match m in KotlinCapacityRegex.Matches(line))
                     if (long.TryParse(m.Groups["size"].Value, out var n))
                         caps[m.Groups["var"].Value] = n;
             }
@@ -1535,10 +2063,19 @@ public sealed class HighLevelMemoryFlowService
     {
         public string Name = "";
         public string FilePath = "";
+        public string Language = "";
         public int Start;
         public int End;
         public bool IsPython;
         public List<HParam> Params = new();
+    }
+
+    private sealed class ParsedHighLevelFile
+    {
+        public string Path = "";
+        public string Language = "";
+        public string[] Lines = Array.Empty<string>();
+        public List<MethodDef> Methods = new();
     }
 
     private sealed class HParam
@@ -1560,6 +2097,24 @@ public sealed class HighLevelMemoryFlowService
         public bool BypassRisk;
     }
 
+    private sealed class HArg
+    {
+        public string Expr = "";
+        public bool Tainted;
+        public long? Capacity;
+        public string CapacityName = "";
+        public List<NativeSourceRef> Sources = new();
+        public List<NativeFlowStep> Trace = new();
+    }
+
+    private sealed class HCallSite
+    {
+        public MethodDef Caller = null!;
+        public int Line;
+        public string Callee = "";
+        public List<HArg> Args = new();
+    }
+
     private sealed class HVal
     {
         public bool Tainted;
@@ -1570,6 +2125,8 @@ public sealed class HighLevelMemoryFlowService
         public bool AddOverflowRisk;
         public bool Checked;
         public bool Clamped;
+        public bool Unmanaged;
+        public string SymbolicCap = "";
         public long? Const;
         public string Expr = "";
         public string Shape = "";
@@ -1586,6 +2143,8 @@ public sealed class HighLevelMemoryFlowService
             AddOverflowRisk |= other.AddOverflowRisk;
             Checked |= other.Checked;
             Clamped |= other.Clamped;
+            Unmanaged |= other.Unmanaged;
+            if (SymbolicCap.Length == 0) SymbolicCap = other.SymbolicCap;
             if (Const is null) Const = other.Const;
             else if (other.Const is not null && Const != other.Const) Const = null;
 

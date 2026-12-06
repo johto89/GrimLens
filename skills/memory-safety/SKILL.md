@@ -45,7 +45,10 @@ unbounded recursion.
 `Graph/DataFlow/HighLevelMemoryFlowService.cs` applies the same model to C#/Java/Python:
 managed array copies are candidates, while `Unsafe`/`Marshal`/`NativeMemory`/`stackalloc`
 (C#), `Unsafe.copyMemory` (Java) and `ctypes` (Python) are the unmanaged corruption paths.
-The common model and language profiles are documented in `docs/memory-flow-standard.md`.
+It builds a project-wide method/call-site index, expands parameter flows through
+call sites, propagates caller capacities, tracks symbolic allocation sizes and
+`fixed`/pinned pointer provenance. The common model and language profiles are
+documented in `docs/memory-flow-standard.md`.
 
 Severity: critical (write primitive / RCE chain) > high (controlled heap OOB read,
 allocator corruption) > medium (DoS, info leak) > low (guarded/theoretical).

@@ -97,6 +97,7 @@ public static class PocSynthesizer
     private static bool IsManagedLanguage(string language) =>
         language.Equals("csharp", StringComparison.OrdinalIgnoreCase) ||
         language.Equals("java", StringComparison.OrdinalIgnoreCase) ||
+        language.Equals("kotlin", StringComparison.OrdinalIgnoreCase) ||
         language.Equals("python", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsUnmanagedSink(NativeFlowPath flow) =>
