@@ -178,7 +178,7 @@ Every finding must include:
 |---|---|
 | `NativeMemoryFlowService` | C/C++ sources, arithmetic, allocation/copy/index, guards, call sites, struct layout, callbacks, return summaries |
 | `HighLevelMemoryFlowService` | C#/Java/Python managed/interop profiles using the same models |
-| `DeserializationGadgetService` | .NET/Java/Kotlin source → deserializer → object graph, gadget-type/library index ([details](deserialization-gadgets.md)) |
+| `DeserializationGadgetService` | .NET/Java/Kotlin source → deserializer → object graph, gadget-type/library index, dependency manifests, wrapper call sites ([details](deserialization-gadgets.md)) |
 | `PocSynthesizer` | common exploit-hint schema and language-specific impact wording |
 | `VulnerabilityScanner` | runs both engines, groups flows per sink, feeds reports/LLM |
 

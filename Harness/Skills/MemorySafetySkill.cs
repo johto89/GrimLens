@@ -142,6 +142,9 @@ public sealed class MemorySafetySkill : IReviewSkill
                  xstream, fastjson, snakeyaml, jackson-databind, c3p0, spring-beans, rome).
                - Trace untrusted source → deserializer/type resolver → object graph and
                  state whether type metadata is enabled and a gadget is reachable.
+               - Check dependency manifests (pom.xml, build.gradle, packages.config,
+                 *.csproj) for transitive gadget libraries, and follow project helper
+                 methods/wrappers that call a deserializer with caller data.
 
             Managed / interop code (C# / Java / Python):
             - Managed arrays normally bounds-check and throw; focus on unmanaged/interop:

@@ -52,9 +52,11 @@ documented in `docs/memory-flow-standard.md`.
 
 ## Deserialization gadgets (.NET / Java / Kotlin)
 `Graph/DataFlow/DeserializationGadgetService.cs` traces untrusted source → deserializer /
-type resolver → object graph. It indexes gadget types and libraries across the project and
-flags type metadata (`TypeNameHandling.All/Auto/Objects`, Jackson default typing,
-fastjson autoType). .NET gadget names follow the public
+type resolver → object graph. It indexes gadget types and libraries across the project,
+reads dependency manifests (`pom.xml`, `packages.config`, `*.csproj`, Gradle) so
+transitive gadget libraries count, and follows deserialization wrapper methods across
+files. It flags type metadata (`TypeNameHandling.All/Auto/Objects/Arrays`, Jackson
+default typing, fastjson autoType). .NET gadget names follow the public
 [ysoserial.net](https://github.com/pwntester/ysoserial.net) catalogue; attribution and
 license are in `docs/third-party-notes.md`, details in `docs/deserialization-gadgets.md`.
 
