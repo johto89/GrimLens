@@ -1,0 +1,42 @@
+# Memory Safety Skill
+
+Focus: memory corruption in native code (C/C++/Rust unsafe/Go cgo/Zig) — the bug classes
+behind real parser CVEs: integer overflow/truncation, OOB read/write, use-after-free,
+double free, allocator mismatch, bounds-check bypass, type confusion, format string,
+uninitialized memory, unbounded recursion.
+
+## Methodology
+1. Triage SARIF findings from Semgrep/CodeQL (C/C++ rules) and the built-in native-flow
+   findings (`Native Flow + Size Arithmetic`) with their `DataFlowTrace`.
+2. Map untrusted bytes → size fields stored *inside* the data (length prefixes,
+   payload headers, element counts). Each field is a separate source.
+3. Trace every arithmetic step from that field to a memcpy/memmove/sprintf/realloc/index sink:
+   multiplication, left shift, signed/unsigned conversion, 64→32 truncation.
+4. Hunt validation bypass: threshold-gated checks, assert-only checks (gone under NDEBUG),
+   precedence bugs, temporary bounds inflation.
+5. Enumerate **every** distinct source→sink path for a sink — one per parameter, read call,
+   self-describing field, and caller. Do not stop at the first. Report the flow count.
+6. Expand parameter flows through every call site (call chain `main → wrapper → parse`).
+   Static helpers called only with safe constants are suppressed. Follow function-pointer
+   assignments, callback parameters (pair handler with caller data), struct callbacks
+   (`ops->read`) and static/runtime tables.
+7. Parse `struct`/`union`/`typedef` headers for field offsets and array sizes; use them
+   as destination capacity and as the PoC byte layout (`hdr->len` at offset 0, `name[32]`
+   at offset 8, etc.).
+8. For each flow produce: source (file:line), call chain, size expression, destination
+   capacity, guard state (none / assert-only / bounded), primitive (OOB write/read,
+   int wrap, UAF), PoC byte sketch, reachability, and impact.
+9. Chain findings into exploit paths: bypass + size confusion + OOB write = RCE.
+   Propagate taint through helper return values (`get_len(p)`, `n + 1`); do not taint a
+   result merely because a helper received tainted arguments.
+
+## Built-in native-flow engine
+`Graph/DataFlow/NativeMemoryFlowService.cs` runs on every `.c/.h/.cpp` file and emits:
+- one finding per sink, each carrying **all** confirmed source→sink paths (`Flows`)
+- a deterministic `ExploitHint` (primitive, CWE, PoC shape, constraints, overflow bytes)
+- guard analysis that drops paths provably bounded by `if (n > sizeof(buf)) return;`
+  and flags `assert`-only checks.
+
+Severity: critical (write primitive / RCE chain) > high (controlled heap OOB read,
+allocator corruption) > medium (DoS, info leak) > low (guarded/theoretical).
+Zero false positives — quote the line that breaks.

@@ -33,6 +33,9 @@ public sealed class ScanOptions
     /// <summary>Enable CodeQL deep analysis (requires codeql CLI installed). Default: false.</summary>
     public bool UseCodeql { get; init; } = false;
 
+    /// <summary>Explicitly disable CodeQL even when the active skill prefers it (--no-codeql). Default: false.</summary>
+    public bool NoCodeql { get; init; } = false;
+
     /// <summary>Enable Semgrep scan (requires semgrep CLI installed). Default: true.</summary>
     public bool UseSemgrep { get; init; } = true;
 

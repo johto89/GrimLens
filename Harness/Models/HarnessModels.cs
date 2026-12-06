@@ -1,3 +1,5 @@
+using OpenCodeReview.Graph.DataFlow;
+
 namespace OpenCodeReview.Harness.Models;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -86,6 +88,10 @@ public sealed class TaskFinding
 
     /// <summary>Whether this finding went through final adversarial review.</summary>
     public bool Reviewed { get; set; }
+
+    // Native memory-flow enrichment (C/C++)
+    public List<NativeFlowPath> Flows { get; set; } = new();
+    public ExploitHint? Exploit { get; set; }
 }
 
 /// <summary>Token usage tracking per task.</summary>

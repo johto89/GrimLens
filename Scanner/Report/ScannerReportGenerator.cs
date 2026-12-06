@@ -141,6 +141,31 @@ public static class ScannerReportGenerator
                         sb.AppendLine($"<p class=\"cves\">CVEs: {string.Join(", ", f.Cves.Select(Encode))}</p>");
                     if (!string.IsNullOrEmpty(f.Evidence))
                         sb.AppendLine($"<p class=\"evidence\">Evidence: {Encode(f.Evidence)}</p>");
+                    if (f.Exploit is { } hint)
+                    {
+                        sb.AppendLine("<div class=\"exploit\">");
+                        sb.AppendLine($"<p><strong>Exploit:</strong> {Encode(hint.Title)} <span class=\"cwe\">{Encode(hint.Cwe)}</span></p>");
+                        sb.AppendLine($"<p><strong>Primitive:</strong> {Encode(hint.Primitive)}</p>");
+                        sb.AppendLine($"<p><strong>Impact:</strong> {Encode(hint.Impact)}</p>");
+                        if (!string.IsNullOrEmpty(hint.PocShape))
+                            sb.AppendLine($"<p><strong>PoC:</strong> <code>{Encode(hint.PocShape)}</code></p>");
+                        if (!string.IsNullOrEmpty(hint.Constraints))
+                            sb.AppendLine($"<p><strong>Constraints:</strong> {Encode(hint.Constraints)}</p>");
+                        if (!string.IsNullOrEmpty(hint.FuzzTarget))
+                            sb.AppendLine($"<p><strong>Fuzz:</strong> {Encode(hint.FuzzTarget)}</p>");
+                        sb.AppendLine("</div>");
+                    }
+                    if (f.Flows.Count > 1)
+                    {
+                        sb.AppendLine($"<details class=\"flows\"><summary>{f.Flows.Count} distinct source→sink paths</summary><ol>");
+                        foreach (var flow in f.Flows)
+                            sb.AppendLine($"<li><code>{Encode(flow.Source.Kind.ToString())} L{flow.Source.Line} ({Encode(flow.Source.Variable)})" +
+                                          (flow.Caller.Length > 0 ? $" via {Encode(flow.Caller)}:{flow.CallerLine}" : "") +
+                                          $" → L{flow.SinkLine} size={Encode(flow.SizeExpression)} cap={(flow.DestinationCapacity?.ToString() ?? "?")} conf={flow.Confidence:P0}" +
+                                          (flow.FieldOrigin is { FieldOffset: long off } ? $" field-offset={off}" : "") +
+                                          $"</code></li>");
+                        sb.AppendLine("</ol></details>");
+                    }
                     if (!string.IsNullOrEmpty(f.AgentReasoning))
                         sb.AppendLine($"<p class=\"reasoning\"><strong>Agent:</strong> {Encode(f.AgentReasoning)}</p>");
                     sb.AppendLine("</td>");
@@ -226,6 +251,12 @@ public static class ScannerReportGenerator
         .cves { color: #f85149; font-size: 0.85rem; }
         .evidence { color: #8b949e; font-size: 0.85rem; }
         .reasoning { color: #58a6ff; font-size: 0.85rem; }
+        .exploit { border-left: 3px solid #f85149; padding: 0.6rem 0.9rem; margin: 0.6rem 0; background: #f8514910; }
+        .exploit p { margin-bottom: 0.35rem; }
+        .exploit .cwe { color: #f85149; font-weight: 600; }
+        .flows { margin-top: 0.5rem; }
+        .flows summary { cursor: pointer; color: #d29922; font-size: 0.85rem; }
+        .flows ol { margin: 0.4rem 0 0 1.4rem; font-size: 0.8rem; }
 
         .verdict-confirmed { color: #f85149; font-weight: 600; }
         .verdict-false-positive { color: #3fb950; }

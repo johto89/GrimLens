@@ -327,7 +327,7 @@ public sealed class UnifiedScanner
     private static List<ScannerFinding> DeduplicateFindings(List<ScannerFinding> findings)
     {
         return findings
-            .GroupBy(f => (f.FilePath, f.LineNumber, f.Title))
+            .GroupBy(f => (f.FilePath, f.LineNumber, f.Title, f.RuleId))
             .Select(g => g.OrderByDescending(f => f.Confidence).First())
             .ToList();
     }

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using OpenCodeReview.Harness.Core;
 using OpenCodeReview.Harness.Models;
+using OpenCodeReview.Harness.Skills;
 using OpenCodeReview.Harness.Surface;
 using OpenCodeReview.Graph.Core;
 using OpenCodeReview.Graph.CodeGraph;
@@ -35,6 +36,7 @@ public sealed class HarnessBrain
     private readonly Ledger _ledger;
     private readonly ExperienceLibrary _experience;
     private readonly PromptPack _prompts;
+    private readonly IReviewSkill? _skill; // review strategy metadata — null = default behavior
     private readonly IGraphStore _graphStore;
     private readonly CodeGraphBuilder _graphBuilder;
     private readonly BacktrackingFlowService _flowService;
@@ -46,8 +48,26 @@ public sealed class HarnessBrain
     private readonly VulnerabilityScanner _patternScanner;
 
     // Tool availability flags (for report filtering)
-    public bool SemgrepAvailable => _semgrep != null;
-    public bool CodeqlAvailable => _codeql != null && _options.UseCodeql;
+    public bool SemgrepAvailable => _semgrep != null && _options.UseSemgrep;
+    public bool CodeqlAvailable => _codeql != null && UseTool("codeql");
+
+    // ── Effective tool gating ────────────────────────────────────────────
+    // User flags always beat skill preferences. A skill's PreferredSurfaces
+    // may only opt additional tools IN (e.g. "codeql" for memory-safety),
+    // never turn default-on tools off — switching skills never silently
+    // drops coverage the user asked for.
+
+    private bool SurfacePreferred(string name) =>
+        _skill?.PreferredSurfaces.Any(s => s.Equals(name, StringComparison.OrdinalIgnoreCase)) == true;
+
+    private bool UseTool(string name) => name.ToLowerInvariant() switch
+    {
+        "semgrep" => _options.UseSemgrep,
+        "graph" => _options.UseGraph,
+        "dataflow" => _options.UseDataFlow,
+        "codeql" => !_options.NoCodeql && (_options.UseCodeql || SurfacePreferred("codeql")),
+        _ => false
+    };
 
     /// <summary>Optional progress sink used by CLI to show live tool completion.</summary>
     public Action<string>? Progress { get; set; }
@@ -66,12 +86,14 @@ public sealed class HarnessBrain
         ModelProviderConfig provider,
         ScanOptions options,
         PromptPack? prompts = null,
+        IReviewSkill? skill = null,
         IGraphStore? graphStore = null)
     {
         _chatClient = chatClient;
         _provider = provider;
         _options = options;
-        _prompts = prompts ?? DefaultPromptPack.Create();
+        _skill = skill;
+        _prompts = prompts ?? skill?.GetPromptPack() ?? DefaultPromptPack.Create();
         _tree = new HarnessTree();
         _ledger = new Ledger();
         _experience = new ExperienceLibrary();
@@ -143,14 +165,22 @@ public sealed class HarnessBrain
         _ledger.RecordTaskStart(graphNode.Id);
 
         GraphBuildStats? graphStats = null;
-        try
+        if (_options.UseGraph)
         {
-            graphStats = await _graphBuilder.BuildFromDirectoryAsync(targetPath, ct);
-            result.GraphStats = $"{graphStats.NodesCreated} nodes, {graphStats.EdgesCreated} edges";
+            try
+            {
+                graphStats = await _graphBuilder.BuildFromDirectoryAsync(targetPath, ct);
+                result.GraphStats = $"{graphStats.NodesCreated} nodes, {graphStats.EdgesCreated} edges";
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[graph] Build failed: {ex.Message}");
+            }
         }
-        catch (Exception ex)
+        else
         {
-            Console.Error.WriteLine($"[graph] Build failed: {ex.Message}");
+            result.GraphStats = "disabled";
+            Progress?.Invoke("  Graph: disabled (--no-graph)");
         }
 
         _tree.MarkCompleted(graphNode.Id);
@@ -164,16 +194,18 @@ public sealed class HarnessBrain
 
         // Run all available static tools in parallel, then aggregate results.
         Progress?.Invoke("Round 1/3: Independent detection (tools + initial LLM review)...");
-        Progress?.Invoke($"  Scan services: BuiltInVulnScan[on], Secrets[on], Semgrep[{(SemgrepAvailable ? "on" : "missing")}], CodeQL[{(CodeqlAvailable ? "on" : "missing/off")}]");
+        Progress?.Invoke($"  Scan services: BuiltInVulnScan[on], Secrets[on], " +
+            $"Semgrep[{(!_options.UseSemgrep ? "off" : _semgrep != null ? "on" : "missing")}], " +
+            $"CodeQL[{(!UseTool("codeql") ? "off" : _codeql != null ? (_options.UseCodeql ? "on" : "on[skill]") : "missing")}]");
 
         var scanTasks = new List<Task<List<TaskFinding>>>();
 
-        if (_semgrep != null && _surfaces.Get("semgrep")?.IsAvailable == true)
+        if (UseTool("semgrep") && _semgrep != null && _surfaces.Get("semgrep")?.IsAvailable == true)
         {
             scanTasks.Add(RunToolAsync("Semgrep", () => _semgrep.ScanAsync(targetPath, ct: ct)));
         }
 
-        if (_codeql != null && _surfaces.Get("codeql")?.IsAvailable == true && _options.UseCodeql)
+        if (_codeql != null && _surfaces.Get("codeql")?.IsAvailable == true && UseTool("codeql"))
         {
             var primaryLang = DetectPrimaryLanguage(files);
             if (primaryLang != null)
@@ -187,7 +219,7 @@ public sealed class HarnessBrain
         {
             var patternService = new PatternService();
             await patternService.LoadPatternsAsync();
-            var scanner = new VulnerabilityScanner(patternService, _flowService);
+            var scanner = new VulnerabilityScanner(patternService, UseTool("dataflow") ? _flowService : null);
             var res = await scanner.ScanDirectoryAsync(targetPath, _options.MaxConcurrency, ct);
             return res.Vulnerabilities.Select(vr => new TaskFinding
             {
@@ -200,7 +232,11 @@ public sealed class HarnessBrain
                 DetectionMethod = "pattern",
                 Confidence = vr.Confidence,
                 SourceTool = "PatternScanner",
-                CodeSnippet = vr.CodeSnippet
+                RuleId = vr.Pattern ?? "",
+                CodeSnippet = vr.CodeSnippet,
+                DataFlowTrace = vr.DataFlowTrace,
+                Flows = vr.Flows,
+                Exploit = vr.Exploit
             }).ToList();
         }));
 
@@ -252,19 +288,23 @@ public sealed class HarnessBrain
         // ── Phase 4: LLM-powered review ─────────────────────────────────
         var llmNode = _tree.AddChild(root.Id, "LLM code review", TaskPriority.High, "llm");
         _ledger.RecordTaskStart(llmNode.Id);
-        Progress?.Invoke($"  LLM review: {files.Count} file(s), loop={_options.MaxLlmRounds}...");
+
+        // Skill-aware selection: the skill's target extensions restrict the review
+        // list and its hot-path files are reviewed first, so the expensive LLM
+        // budget is spent where the skill finds the most.
+        var reviewFiles = SelectReviewFiles(files, targetPath);
+        Progress?.Invoke($"  LLM review: {reviewFiles.Count}/{files.Count} file(s) [{_skill?.Id ?? "default"}], loop={_options.MaxLlmRounds}...");
 
         var llmFindings = new ConcurrentBag<TaskFinding>();
 
-        // Create per-file review tasks
+        // Create per-file review tasks (skill-boosted files first)
         int fileIndex = 0;
-        foreach (var file in files)
+        foreach (var (file, priority) in reviewFiles)
         {
             if (ct.IsCancellationRequested) break;
             fileIndex++;
 
             var relPath = Path.GetRelativePath(targetPath, file);
-            var priority = DetermineFilePriority(file, relPath);
             var fileTask = _tree.AddChild(llmNode.Id, $"Review: {relPath}", priority, "llm");
 
             Progress?.Invoke($"  [file {fileIndex}/{files.Count}] Reviewing: {relPath}");
@@ -326,6 +366,18 @@ public sealed class HarnessBrain
 
         var allFindings = staticFindings.Concat(llmFindings).ToList();
         var deduplicated = DeduplicateFindings(allFindings);
+
+        // Skill reporting floor: drop findings below the skill's minimum severity.
+        if (_skill is not null)
+        {
+            var floor = SeverityRank(_skill.MinimumSeverity);
+            var kept = deduplicated.Where(f => SeverityRank(f.Severity) >= floor).ToList();
+            if (kept.Count != deduplicated.Count)
+            {
+                Progress?.Invoke($"  Skill floor '{_skill.MinimumSeverity}': dropped {deduplicated.Count - kept.Count} finding(s) below it.");
+                deduplicated = kept;
+            }
+        }
 
         result.TotalFindings = deduplicated.Count;
         result.Findings = deduplicated;
@@ -407,7 +459,11 @@ public sealed class HarnessBrain
         {
             var sarifCtx = "## Prior SAST Findings (verify these):\n" +
                 string.Join("\n", priorFindings.Select(f =>
-                    $"- [{f.Severity}] L{f.LineNumber}: {f.Message} (rule: {f.RuleId}, tool: {f.SourceTool})"));
+                {
+                    var exploit = f.Exploit is { } h ? $" | exploit: {h.Title} ({h.Cwe})" : "";
+                    var paths = f.Flows.Count > 0 ? $" | native-paths: {f.Flows.Count}" : "";
+                    return $"- [{f.Severity}] L{f.LineNumber}: {f.Message} (rule: {f.RuleId}, tool: {f.SourceTool}){exploit}{paths}";
+                }));
             contextParts.Add(sarifCtx);
         }
 
@@ -605,8 +661,8 @@ public sealed class HarnessBrain
 
         foreach (var finding in sorted)
         {
-            // Key: file + line range + category
-            var key = $"{finding.FilePath}:{finding.LineNumber}-{finding.EndLineNumber}:{finding.Category}";
+            // Key: file + line range + category + rule (native sinks on one line stay distinct)
+            var key = $"{finding.FilePath}:{finding.LineNumber}-{finding.EndLineNumber}:{finding.Category}:{finding.RuleId}";
             if (seen.Add(key))
             {
                 result.Add(finding);
@@ -655,6 +711,18 @@ public sealed class HarnessBrain
 
     private TaskPriority DetermineFilePriority(string filePath, string relPath)
     {
+        var priority = DetermineFilePriorityCore(filePath, relPath);
+
+        // Skill hot-path boost: files matching the skill's HighPriorityPathPatterns
+        // get bumped to High so they are reviewed before filler code.
+        if (priority < TaskPriority.High && MatchesSkillHotPath(relPath))
+            return TaskPriority.High;
+
+        return priority;
+    }
+
+    private TaskPriority DetermineFilePriorityCore(string filePath, string relPath)
+    {
         var lower = relPath.ToLowerInvariant();
 
         // Critical: auth, payment, crypto, admin, smart contracts
@@ -678,6 +746,57 @@ public sealed class HarnessBrain
         // Normal: everything else
         return TaskPriority.Normal;
     }
+
+    /// <summary>
+    /// Selects and orders files for the LLM review phase using the active skill:
+    /// the skill's TargetExtensions restrict the review list (falling back to all
+    /// files when nothing matches, so a wrong-skill scan never runs empty), then
+    /// skill hot paths and graph centrality boost review order.
+    /// </summary>
+    private List<(string File, TaskPriority Priority)> SelectReviewFiles(List<string> files, string targetPath)
+    {
+        var selected = files;
+        var targets = _skill?.TargetExtensions;
+        if (targets is { Count: > 0 })
+        {
+            var matched = files
+                .Where(f => targets.Contains(Path.GetExtension(f).ToLowerInvariant()))
+                .ToList();
+            if (matched.Count > 0)
+                selected = matched;
+            else
+                Progress?.Invoke($"  Skill '{_skill!.Id}' matches no file extensions — reviewing all files.");
+        }
+
+        return selected
+            .Select(f => (File: f, Priority: DetermineFilePriority(f, Path.GetRelativePath(targetPath, f))))
+            .OrderByDescending(x => (int)x.Priority)
+            .ThenBy(x => x.File, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private bool MatchesSkillHotPath(string relPath)
+    {
+        if (_skill is null) return false;
+        var lower = relPath.ToLowerInvariant();
+        foreach (var pattern in _skill.HighPriorityPathPatterns)
+        {
+            if (pattern.Length > 0 && lower.Contains(pattern, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Severity rank — higher value = more severe.</summary>
+    private static int SeverityRank(string severity) =>
+        severity.ToLowerInvariant() switch
+        {
+            "critical" => 4,
+            "high" => 3,
+            "medium" => 2,
+            "low" => 1,
+            _ => 0 // info or unknown
+        };
 
     // ── Language detection ───────────────────────────────────────────────
 

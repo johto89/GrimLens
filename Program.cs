@@ -40,7 +40,8 @@ internal static class Program
         }
 
         // ── Primary mode: CLI scan ──────────────────────────────────
-        // grimlens scan <path> [--skill security-review|code-quality|threat-model] [options]
+        // grimlens scan <path> [--skill security-review|memory-safety|code-quality|threat-model]
+        //               [--codeql|--no-codeql] [--no-semgrep] [--no-graph] [--no-dataflow] [options]
         if (args.Length >= 2 && string.Equals(args[0], "scan", StringComparison.OrdinalIgnoreCase))
         {
             return await RunNonInteractive(store, args, cts.Token);
@@ -145,6 +146,7 @@ internal static class Program
         string? skillId = null;
         int concurrency = 4;
         bool useCodeql = false;
+        bool noCodeql = false;
         bool noSemgrep = false;
         bool noGraph = false;
         bool noDataflow = false;
@@ -169,6 +171,9 @@ internal static class Program
                     break;
                 case "--codeql":
                     useCodeql = true;
+                    break;
+                case "--no-codeql":
+                    noCodeql = true;
                     break;
                 case "--no-semgrep":
                     noSemgrep = true;
@@ -213,6 +218,7 @@ internal static class Program
             MaxConcurrency = concurrency,
             RequirementBackground = background,
             UseCodeql = useCodeql,
+            NoCodeql = noCodeql,
             UseSemgrep = !noSemgrep,
             UseGraph = !noGraph,
             UseDataFlow = !noDataflow,
@@ -230,7 +236,7 @@ internal static class Program
                 var skill = skillRegistry.GetOrDefault(skillId);
                 Console.WriteLine($"Skill: {skill.Name} — {skill.Description}");
 
-                var brain = new HarnessBrain(chatClient, provider, options, skill.GetPromptPack());
+                var brain = new HarnessBrain(chatClient, provider, options, skill: skill);
                 var harnessResult = await brain.RunAsync(options.TargetPath, ct);
 
                 Console.WriteLine();
@@ -261,6 +267,24 @@ internal static class Program
                     Console.WriteLine($"{finding.FilePath}:{finding.LineNumber} — {finding.Message}");
                     if (!string.IsNullOrEmpty(finding.DataFlowTrace))
                         Console.WriteLine($"             ↳ Flow: {finding.DataFlowTrace}");
+                    if (finding.Exploit is { } hint)
+                    {
+                        Console.ForegroundColor = ConsoleColor.Yellow;
+                        Console.WriteLine($"             ↳ Exploit: {hint.Title} [{hint.Cwe}] — {hint.Primitive}");
+                        if (!string.IsNullOrEmpty(hint.PocShape))
+                            Console.WriteLine($"             ↳ PoC: {hint.PocShape}");
+                        Console.ResetColor();
+                    }
+                    if (finding.Flows.Count > 1)
+                    {
+                        Console.ForegroundColor = ConsoleColor.DarkMagenta;
+                        foreach (var flow in finding.Flows.Take(6))
+                            Console.WriteLine($"             ↳ Path: {flow.Source.Kind} L{flow.Source.Line} ({flow.Source.Variable})" +
+                                (flow.FieldOrigin is { } fo ? $" field={fo.Variable}" : "") +
+                                (flow.Caller.Length > 0 ? $" via {flow.Caller}:{flow.CallerLine}" : "") +
+                                $" → L{flow.SinkLine}");
+                        Console.ResetColor();
+                    }
                 }
 
                 // Print summary

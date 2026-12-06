@@ -24,6 +24,9 @@ public interface IReviewSkill
     /// <summary>
     /// Which tool surfaces this skill prefers (ordered by priority).
     /// Example: security skill → ["semgrep", "codeql", "llm_review", "dataflow"]
+    /// Semantics: additive opt-in. A preferred opt-in surface (e.g. "codeql") is
+    /// enabled automatically even without --codeql; preferred surfaces never
+    /// disable default-on tools, and explicit user flags (--no-*) always win.
     /// </summary>
     IReadOnlyList<string> PreferredSurfaces { get; }
 

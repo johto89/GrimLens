@@ -75,6 +75,7 @@ All prompts, rules and output are in English.
 | Concurrent scanning | Parallel file review with configurable concurrency (default: 4). |
 | Per-file timeout | 5-minute default timeout per file prevents runaway reviews. |
 | Binary detection | NUL-byte heuristic skips binary files automatically. |
+| Native memory flows | C/C++ buffer-overflow engine: source → size arithmetic → sink, multi-path + call-site enumeration, include-aware resolution, context-sensitive callback pairing, struct callbacks/tables, interprocedural return summaries, guard/assert analysis, and deterministic exploit hints ([details](docs/native-memory-flow.md)). |
 
 ### Models and providers
 

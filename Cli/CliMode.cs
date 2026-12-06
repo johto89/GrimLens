@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using OpenCodeReview.Harness;
 using OpenCodeReview.Harness.Models;
+using OpenCodeReview.Harness.Skills;
 using OpenCodeReview.Models;
 using OpenCodeReview.Services;
 using OpenCodeReview.Scanner;
@@ -837,12 +838,14 @@ public static class CliMode
         // Build scan tokens for HandleScanCommand compatibility
         var tokenList = new List<string> { "scan", fullPath };
         if (opts.Codeql) tokenList.Add("--codeql");
+        if (opts.NoCodeql) tokenList.Add("--no-codeql");
         if (opts.NoSemgrep) tokenList.Add("--no-semgrep");
         if (opts.NoGraph) tokenList.Add("--no-graph");
         if (opts.NoDataflow) tokenList.Add("--no-dataflow");
         if (opts.Verbose) tokenList.Add("--verbose");
         if (pipeline == "legacy") tokenList.Add("--legacy");
         if (!string.IsNullOrEmpty(opts.Language)) { tokenList.Add("--lang"); tokenList.Add(opts.Language); }
+        if (!string.IsNullOrEmpty(opts.Skill)) { tokenList.Add("--skill"); tokenList.Add(opts.Skill); }
 
         return await HandleScanCommand(chatClient, provider, tokenList.ToArray(), ct);
     }
@@ -906,12 +909,14 @@ public static class CliMode
     private sealed class AgentActionOptions
     {
         public bool Codeql { get; set; }
+        public bool NoCodeql { get; set; }
         public bool NoSemgrep { get; set; }
         public bool NoGraph { get; set; }
         public bool NoDataflow { get; set; }
         public bool ScannerOnly { get; set; }
         public bool Verbose { get; set; }
         public string? Language { get; set; }
+        public string? Skill { get; set; }
     }
 
     private static void PrintAgentHelp()
@@ -991,6 +996,7 @@ public static class CliMode
         // Find target path (first non-flag argument after "scan")
         string? targetPath = null;
         bool useCodeql = false;
+        bool noCodeql = false;
         bool noSemgrep = false;
         bool noGraph = false;
         bool noDataflow = false;
@@ -1000,6 +1006,7 @@ public static class CliMode
         int concurrency = 4;
         string? language = null;
         string? background = null;
+        string? skillId = null;
         string outputDir = "grimlens-output";
 
         for (int i = 1; i < tokens.Length; i++)
@@ -1008,6 +1015,9 @@ public static class CliMode
             {
                 case "--codeql":
                     useCodeql = true;
+                    break;
+                case "--no-codeql":
+                    noCodeql = true;
                     break;
                 case "--no-semgrep":
                     noSemgrep = true;
@@ -1037,6 +1047,9 @@ public static class CliMode
                 case "--lang" when i + 1 < tokens.Length:
                     language = tokens[++i];
                     break;
+                case "--skill" when i + 1 < tokens.Length:
+                    skillId = tokens[++i];
+                    break;
                 case "--background" when i + 1 < tokens.Length:
                     background = tokens[++i];
                     break;
@@ -1049,7 +1062,7 @@ public static class CliMode
 
         if (string.IsNullOrEmpty(targetPath))
         {
-            Console.WriteLine("  Usage: scan <path> [--codeql] [--no-semgrep] [--no-graph] [--legacy]");
+            Console.WriteLine("  Usage: scan <path> [--codeql|--no-codeql] [--no-semgrep] [--no-graph] [--no-dataflow] [--legacy] [--skill security-review|memory-safety|code-quality|threat-model]");
             return null;
         }
 
@@ -1069,6 +1082,7 @@ public static class CliMode
             MaxConcurrency = concurrency,
             RequirementBackground = background,
             UseCodeql = useCodeql,
+            NoCodeql = noCodeql,
             UseSemgrep = !noSemgrep,
             UseGraph = !noGraph,
             UseDataFlow = !noDataflow,
@@ -1090,7 +1104,7 @@ public static class CliMode
             }
             else
             {
-                return await RunHarnessScan(chatClient, provider, options, ct);
+                return await RunHarnessScan(chatClient, provider, options, skillId, ct);
             }
         }
         catch (OperationCanceledException)
@@ -1456,9 +1470,13 @@ public static class CliMode
         UnifiedChatClient chatClient,
         ModelProviderConfig provider,
         ScanOptions options,
+        string? skillId,
         CancellationToken ct)
     {
-        var brain = new HarnessBrain(chatClient, provider, options)
+        var skill = new SkillRegistry().GetOrDefault(skillId);
+        Console.WriteLine($"  Skill: {skill.Name} — {skill.Description}");
+
+        var brain = new HarnessBrain(chatClient, provider, options, skill: skill)
         {
             Progress = WriteProgress
         };
@@ -1487,7 +1505,9 @@ public static class CliMode
                 LineNumber = f.LineNumber,
                 CodeSnippet = f.CodeSnippet ?? "",
                 Confidence = f.Confidence,
-                RuleId = f.RuleId
+                RuleId = f.RuleId,
+                Flows = f.Flows,
+                Exploit = f.Exploit
             }).ToList()
         };
 
@@ -1626,6 +1646,29 @@ public static class CliMode
                 {
                     Console.ForegroundColor = ConsoleColor.DarkMagenta;
                     Console.WriteLine($"    Flow: {finding.DataFlowTrace}");
+                    Console.ResetColor();
+                }
+
+                // Native exploit hint + multi-path detail
+                if (finding.Exploit is { } hint)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine($"    Exploit: {hint.Title} [{hint.Cwe}] — {hint.Primitive}");
+                    if (!string.IsNullOrEmpty(hint.PocShape))
+                        Console.WriteLine($"    PoC: {hint.PocShape}");
+                    Console.ResetColor();
+                }
+                if (finding.Flows.Count > 1)
+                {
+                    Console.ForegroundColor = ConsoleColor.DarkMagenta;
+                    foreach (var flow in finding.Flows.Take(6))
+                    {
+                        Console.WriteLine(
+                            $"    Path: {flow.Source.Kind} L{flow.Source.Line} ({flow.Source.Variable})" +
+                            (flow.FieldOrigin is { } fo ? $" field={fo.Variable}" : "") +
+                            (flow.Caller.Length > 0 ? $" via {flow.Caller}:{flow.CallerLine}" : "") +
+                            $" → L{flow.SinkLine} size={flow.SizeExpression} conf={flow.Confidence:P0}");
+                    }
                     Console.ResetColor();
                 }
 

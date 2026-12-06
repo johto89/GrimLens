@@ -12,6 +12,7 @@ public sealed class SkillRegistry
     {
         // Register built-in skills
         Register(new SecurityReviewSkill());
+        Register(new MemorySafetySkill());
         Register(new CodeQualitySkill());
         Register(new ThreatModelSkill());
     }

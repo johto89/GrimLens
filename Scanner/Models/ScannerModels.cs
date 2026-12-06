@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using OpenCodeReview.Graph.DataFlow;
 
 namespace OpenCodeReview.Scanner.Models;
 
@@ -47,6 +48,12 @@ public sealed class VulnerabilityResult
     public string? Whitelist { get; set; }
     public bool Beautified { get; set; }
     public int? OriginalLineNumber { get; set; }
+
+    // Native memory-flow enrichment (C/C++)
+    public List<NativeFlowPath> Flows { get; set; } = new();
+    public ExploitHint? Exploit { get; set; }
+    public string? DataFlowTrace { get; set; }
+    public string? FlowKey { get; set; }
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -98,6 +105,10 @@ public sealed class ScannerFinding
     public string? Url { get; set; }
     public string? RuleId { get; set; }
 
+    // Native memory-flow enrichment (C/C++)
+    public List<NativeFlowPath> Flows { get; set; } = new();
+    public ExploitHint? Exploit { get; set; }
+
     // Agent verification fields — populated in phase 2
     public bool Verified { get; set; }
     public string? AgentVerdict { get; set; }     // "confirmed", "false_positive", "needs_review"
@@ -114,7 +125,9 @@ public sealed class ScannerFinding
         CodeSnippet = vr.CodeSnippet,
         Confidence = vr.Confidence,
         Language = vr.Language,
-        RuleId = vr.Pattern
+        RuleId = vr.Pattern,
+        Flows = vr.Flows,
+        Exploit = vr.Exploit
     };
 }
 
